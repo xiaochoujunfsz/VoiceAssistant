@@ -19,14 +19,21 @@ def main() -> None:
     ui_holder = {"ui": None}
 
     def handle_speaking_change(is_speaking: bool) -> None:
-        """播报 AI 语音时静音麦克风输入，防止自听回声"""
+        """播报 AI 语音时静音麦克风输入，并同步驱动数字人说话状态"""
         engine = engine_holder["engine"]
         if engine is not None:
             engine.set_muted(is_speaking)
+        if ui_holder["ui"] is not None:
+            ui_holder["ui"].set_mascot_speaking(is_speaking)
+
+    def handle_tts_level(level: float) -> None:
+        if ui_holder["ui"] is not None:
+            ui_holder["ui"].set_mascot_audio_level(level)
 
     tts_engine = OfflineTtsEngine(
         on_speaking_change=handle_speaking_change,
-        speaker_id=int(cfg_mgr.data.get("tts_speaker_id", 60)),
+        on_audio_level=handle_tts_level,
+        speaker_id=int(cfg_mgr.data.get("tts_speaker_id", 1)),
         speed=float(cfg_mgr.data.get("tts_speed", 1.15)),
     )
     wake_reply = str(cfg_mgr.data.get("wake_reply", "我在")).strip()
@@ -65,7 +72,7 @@ def main() -> None:
 
     def handle_settings_saved() -> None:
         tts_engine.update_voice_params(
-            int(cfg_mgr.data.get("tts_speaker_id", 60)),
+            int(cfg_mgr.data.get("tts_speaker_id", 1)),
             float(cfg_mgr.data.get("tts_speed", 1.15)),
         )
         engine = engine_holder["engine"]

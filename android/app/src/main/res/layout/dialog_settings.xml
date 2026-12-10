@@ -71,7 +71,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:text="语音音色编号 (0~186，推荐 60/10/30/1) 与语速 (0.8~1.5)："
+            android:text="语音音色编号 (0~186，推荐 1/60/10/30) 与语速 (0.8~1.5)："
             android:textColor="#CBD5E1"
             android:textSize="13sp" />
 

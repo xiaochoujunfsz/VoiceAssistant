@@ -46,10 +46,12 @@ class OfflineTtsEngine:
     def __init__(
         self,
         on_speaking_change: Optional[Callable[[bool], None]] = None,
-        speaker_id: int = 60,
+        on_audio_level: Optional[Callable[[float], None]] = None,
+        speaker_id: int = 1,
         speed: float = 1.15,
     ):
         self.on_speaking_change = on_speaking_change
+        self.on_audio_level = on_audio_level
         self.speaker_id = max(0, min(186, int(speaker_id)))
         self.speed = max(0.7, min(1.6, float(speed)))
         self.tts: Optional[sherpa_onnx.OfflineTts] = None
@@ -213,19 +215,49 @@ class OfflineTtsEngine:
         except Exception:
             pass
 
+    def _play_with_lipsync(self, samples: np.ndarray, sample_rate: int, gen: int) -> None:
+        """播放音频并按 45ms 步进推送实时振幅，驱动数字人嘴型同步"""
+        if len(samples) == 0:
+            return
+        sd.play(samples, samplerate=sample_rate, blocking=False)
+        step = max(1, int(sample_rate * 0.045))
+        t0 = time.perf_counter()
+        total_dur = len(samples) / float(sample_rate)
+        try:
+            while not self._stop_event.is_set() and gen == self._gen:
+                elapsed = time.perf_counter() - t0
+                if elapsed >= total_dur:
+                    break
+                if self.on_audio_level:
+                    idx = int(elapsed * sample_rate)
+                    seg = samples[idx : idx + step]
+                    if len(seg) > 0:
+                        rms = float(np.sqrt(np.mean(seg * seg)))
+                        try:
+                            self.on_audio_level(min(1.0, rms * 3.8))
+                        except Exception:
+                            pass
+                time.sleep(0.04)
+        finally:
+            if self.on_audio_level:
+                try:
+                    self.on_audio_level(0.0)
+                except Exception:
+                    pass
+
     def _play_streaming(self, text: str, gen: int) -> None:
         """长句流式边合成边播，播完自动合并缓存整句"""
         whole_key = f"{self.speaker_id}_{self.speed:.2f}_{text}"
         cached_whole = self._get_cache(whole_key)
         if cached_whole is not None:
-            sd.play(cached_whole[0], samplerate=cached_whole[1], blocking=True)
+            self._play_with_lipsync(cached_whole[0], cached_whole[1], gen)
             return
 
         segments = _split_sentences(text)
         if len(segments) == 1:
             res = self._synthesize(segments[0])
             if res is not None and gen == self._gen:
-                sd.play(res[0], samplerate=res[1], blocking=True)
+                self._play_with_lipsync(res[0], res[1], gen)
             return
 
         chunk_q: "queue.Queue[Optional[Tuple[np.ndarray, int]]]" = queue.Queue()
@@ -252,7 +284,7 @@ class OfflineTtsEngine:
             item = chunk_q.get()
             if item is None:
                 break
-            sd.play(item[0], samplerate=item[1], blocking=True)
+            self._play_with_lipsync(item[0], item[1], gen)
 
         t.join(timeout=1.0)
         if gen == self._gen and sample_rate_holder[0] > 0 and len(all_chunks) == len(segments):

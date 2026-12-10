@@ -45,7 +45,7 @@ DEFAULT_CONFIG: Dict = {
     "max_command_sec": 10.0,
     "silence_duration_sec": 0.6,
     "tts_enabled": True,
-    "tts_speaker_id": 60,
+    "tts_speaker_id": 1,
     "tts_speed": 1.15,
     "beep_enabled": True,
     "wake_reply": "我在",

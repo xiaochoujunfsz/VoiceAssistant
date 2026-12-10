@@ -12,6 +12,7 @@
         android:layout_height="match_parent"
         android:visibility="gone"
         app:resize_mode="fit"
+        app:surface_type="texture_view"
         app:use_controller="false" />
 
     <!-- 1b. APP 内置兜底播放器（使用系统原生 MediaPlayer，绝不跳出 APP，全程保持语音控制） -->
@@ -22,33 +23,34 @@
         android:layout_gravity="center"
         android:visibility="gone" />
 
-    <!-- 待机背景提示（无视频播放时显示，极简不抢眼） -->
+    <!-- 待机背景提示（无视频播放时显示在数字人下方） -->
     <LinearLayout
         android:id="@+id/standbyView"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="center"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="130dp"
         android:gravity="center"
         android:orientation="vertical">
-
-        <TextView
-            android:id="@+id/tvStandbyTitle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="离线语音视频控制助手"
-            android:textColor="#334155"
-            android:textSize="32sp"
-            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tvStandbySub"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:text="请喊「小智助手」唤醒 · 点击右下角小圆点打开控制台"
-            android:textColor="#475569"
-            android:textSize="15sp" />
+            android:text="请喊「小智助手」唤醒（支持一句连说） · 点击小助手也可互动"
+            android:textColor="#64748B"
+            android:textSize="14sp" />
     </LinearLayout>
+
+    <!-- 常驻互动数字人层（待机时居中大尺寸迎宾，播放视频时自动缩小停靠左下角一直陪伴） -->
+    <com.voiceassistant.app.ui.DigitalHumanView
+        android:id="@+id/digitalHumanView"
+        android:layout_width="360dp"
+        android:layout_height="380dp"
+        android:layout_gravity="center"
+        android:layout_marginBottom="50dp"
+        android:clickable="true"
+        android:focusable="true" />
 
     <!-- 2. 屏幕底部正中间：纯净无边框悬浮字幕 -->
     <LinearLayout

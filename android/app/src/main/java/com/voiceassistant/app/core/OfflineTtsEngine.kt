@@ -23,7 +23,8 @@ import kotlin.math.tanh
  */
 class OfflineTtsEngine(
     private val context: Context,
-    private val onSpeakingChange: (Boolean) -> Unit
+    private val onSpeakingChange: (Boolean) -> Unit,
+    private val onAudioLevel: (Float) -> Unit = {}
 ) {
     private var tts: OfflineTts? = null
     private val queue = LinkedBlockingQueue<Pair<Long, String>>()
@@ -38,7 +39,7 @@ class OfflineTtsEngine(
     }
 
     @Volatile
-    private var speakerId: Int = 60
+    private var speakerId: Int = 1
     @Volatile
     private var speed: Float = 1.15f
 
@@ -294,6 +295,7 @@ class OfflineTtsEngine(
                 }
             } catch (_: Exception) {
             } finally {
+                onAudioLevel(0f)
                 try {
                     Thread.sleep(220)
                 } catch (_: InterruptedException) {
@@ -374,14 +376,24 @@ class OfflineTtsEngine(
     }
 
     private fun writeSamplesBlocking(track: AudioTrack, samples: FloatArray, gen: Long) {
-        val chunkSize = 4096
+        // 每 1024 采样点（~46ms）写入并计算实时振幅，驱动数字人嘴型毫秒级同步开合
+        val chunkSize = 1024
         var offset = 0
         while (offset < samples.size && running.get() && gen == speakGen.get()) {
             val count = minOf(chunkSize, samples.size - offset)
+            var sumSq = 0.0
+            for (i in offset until offset + count) {
+                val s = samples[i]
+                sumSq += s * s
+            }
+            val rms = sqrt(sumSq / maxOf(1, count)).toFloat()
+            onAudioLevel((rms * 3.8f).coerceIn(0f, 1f))
+
             val written = track.write(samples, offset, count, AudioTrack.WRITE_BLOCKING)
             if (written <= 0) break
             offset += written
         }
+        onAudioLevel(0f)
     }
 
     private fun releaseTrack(track: AudioTrack) {

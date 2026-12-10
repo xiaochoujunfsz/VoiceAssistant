@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.Settings
+import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -65,6 +66,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fallbackVideoView: VideoView
     private var usingFallbackVideoView: Boolean = false
     private lateinit var standbyView: View
+    private lateinit var digitalHumanView: DigitalHumanView
+    private lateinit var tvStandbySub: TextView
     private lateinit var subtitleContainer: LinearLayout
     private lateinit var tvSubtitleMain: TextView
     private lateinit var tvSubtitleHint: TextView
@@ -200,6 +203,11 @@ class MainActivity : AppCompatActivity() {
         playerView = findViewById(R.id.playerView)
         fallbackVideoView = findViewById(R.id.fallbackVideoView)
         standbyView = findViewById(R.id.standbyView)
+        digitalHumanView = findViewById(R.id.digitalHumanView)
+        tvStandbySub = findViewById(R.id.tvStandbySub)
+        digitalHumanView.setOnClickListener {
+            voiceEngine?.triggerManualWake()
+        }
         subtitleContainer = findViewById(R.id.subtitleContainer)
         tvSubtitleMain = findViewById(R.id.tvSubtitleMain)
         tvSubtitleHint = findViewById(R.id.tvSubtitleHint)
@@ -513,9 +521,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun initTts() {
-        ttsEngine = OfflineTtsEngine(this) { isSpeaking ->
-            voiceEngine?.setMuted(isSpeaking)
-        }
+        ttsEngine = OfflineTtsEngine(
+            context = this,
+            onSpeakingChange = { isSpeaking ->
+                voiceEngine?.setMuted(isSpeaking)
+                digitalHumanView.setSpeaking(isSpeaking)
+            },
+            onAudioLevel = { level ->
+                digitalHumanView.setAudioLevel(level)
+            }
+        )
         ttsEngine.updateVoiceParams(repo.config.ttsSpeakerId, repo.config.ttsSpeed)
         val warmups = mutableListOf(repo.config.wakeReply.ifBlank { "我在" })
         if (repo.config.fallbackReply.isNotBlank()) {
@@ -587,6 +602,9 @@ class MainActivity : AppCompatActivity() {
         viewStatusDot.setBackgroundColor(color)
         viewConsoleDot.setBackgroundColor(color)
         tvConsoleState.text = message
+        digitalHumanView.setAssistantState(state)
+        val wsHint = repo.config.wakeWords.joinToString(" / ")
+        tvStandbySub.text = "请喊「$wsHint」唤醒（支持一句连说） · 点击小助手也可互动"
 
         when (state) {
             "loading" -> showSubtitle(message, "#FBBF24", "离线模型加载完成后将自动隐藏")
@@ -771,6 +789,7 @@ class MainActivity : AppCompatActivity() {
                     playerView.visibility = View.GONE
                     fallbackVideoView.visibility = View.GONE
                     standbyView.visibility = View.VISIBLE
+                    setDigitalHumanCornerMode(false)
                 }
                 speakIfEnabled("已关闭视频")
                 return true to "已关闭当前视频"
@@ -808,7 +827,36 @@ class MainActivity : AppCompatActivity() {
             exoPlayer.playWhenReady = true
             standbyView.visibility = View.GONE
             playerView.visibility = View.VISIBLE
+            setDigitalHumanCornerMode(true)
         }
+    }
+
+    /**
+     * 切换数字人展示形态：
+     * - cornerMode = true（播放视频时）：缩小停靠在屏幕左下角常驻陪伴，不遮挡视频与底部正中字幕
+     * - cornerMode = false（待机时）：回到屏幕正中央大尺寸迎宾
+     */
+    private fun setDigitalHumanCornerMode(cornerMode: Boolean) {
+        val density = resources.displayMetrics.density
+        val lp = digitalHumanView.layoutParams as FrameLayout.LayoutParams
+        if (cornerMode) {
+            lp.width = (140 * density).toInt()
+            lp.height = (152 * density).toInt()
+            lp.gravity = Gravity.BOTTOM or Gravity.START
+            lp.marginStart = (18 * density).toInt()
+            lp.bottomMargin = (18 * density).toInt()
+        } else {
+            lp.width = (360 * density).toInt()
+            lp.height = (380 * density).toInt()
+            lp.gravity = Gravity.CENTER
+            lp.marginStart = 0
+            lp.bottomMargin = (50 * density).toInt()
+        }
+        digitalHumanView.layoutParams = lp
+        digitalHumanView.bringToFront()
+        subtitleContainer.bringToFront()
+        findViewById<View>(R.id.btnFloatingDot).bringToFront()
+        consoleOverlay.bringToFront()
     }
 
     /**

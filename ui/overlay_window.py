@@ -1,12 +1,16 @@
 """极简桌面悬浮字幕窗 + 可隐藏控制台 + 设置界面（Tkinter 纯标准库）"""
 
 import datetime
+import math
 from pathlib import Path
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable, Dict, List, Optional
 
-from core.config_manager import ConfigManager
+from PIL import Image, ImageTk
+
+from core.config_manager import BASE_DIR, ConfigManager
 
 
 # 状态对应的颜色主题
@@ -114,10 +118,10 @@ class SettingsDialog(tk.Toplevel):
         row3 = tk.Frame(frame_wake, bg="#1e293b")
         row3.pack(fill="x", padx=10, pady=(2, 8))
         tk.Label(
-            row3, text="语音音色(0~186，推荐60/10/30/1)：", bg="#1e293b", fg="#cbd5e1",
+            row3, text="语音音色(0~186，推荐1/60/10/30)：", bg="#1e293b", fg="#cbd5e1",
             font=("Microsoft YaHei UI", 9)
         ).pack(side="left")
-        self.var_speaker_id = tk.StringVar(value=str(self.cfg_mgr.data.get("tts_speaker_id", 60)))
+        self.var_speaker_id = tk.StringVar(value=str(self.cfg_mgr.data.get("tts_speaker_id", 1)))
         tk.Entry(
             row3, textvariable=self.var_speaker_id, width=6,
             bg="#0f172a", fg="#f8fafc", insertbackground="#f8fafc",
@@ -335,7 +339,7 @@ class SettingsDialog(tk.Toplevel):
         try:
             sid = max(0, min(186, int(self.var_speaker_id.get().strip())))
         except Exception:
-            sid = int(self.cfg_mgr.data.get("tts_speaker_id", 60))
+            sid = int(self.cfg_mgr.data.get("tts_speaker_id", 1))
         try:
             spd = round(max(0.7, min(1.6, float(self.var_speed.get().strip()))), 2)
         except Exception:
@@ -357,7 +361,7 @@ class SettingsDialog(tk.Toplevel):
         self.var_beep.set(bool(self.cfg_mgr.data.get("beep_enabled", True)))
         self.var_tts.set(bool(self.cfg_mgr.data.get("tts_enabled", True)))
         self.var_auto_fs.set(bool(self.cfg_mgr.data.get("auto_fullscreen", True)))
-        self.var_speaker_id.set(str(self.cfg_mgr.data.get("tts_speaker_id", 60)))
+        self.var_speaker_id.set(str(self.cfg_mgr.data.get("tts_speaker_id", 1)))
         self.var_speed.set(str(self.cfg_mgr.data.get("tts_speed", 1.15)))
         self.var_fallback.set(str(self.cfg_mgr.data.get("fallback_reply", "")))
         self.var_root_dir.set(str(self.cfg_mgr.data.get("video_root_dir", "")))
@@ -520,11 +524,10 @@ class VoiceOverlayWindow:
             widget.bind("<Button-3>", self._show_context_menu)
 
     def _build_mini_badge(self) -> None:
-        """构建屏幕右下角极小的状态悬浮圆点（用于呼出控制台/设置/退出）"""
+        """构建屏幕右下角透明悬浮互动数字人（支持呼吸悬浮、实时对口型、拖动、点击开控制台）"""
         self.badge = tk.Toplevel(self.root)
         self.badge.overrideredirect(True)
         self.badge.attributes("-topmost", True)
-        self.badge.attributes("-alpha", 0.82)
         transparent_key = "#010101"
         self.badge.configure(bg=transparent_key)
         try:
@@ -532,21 +535,102 @@ class VoiceOverlayWindow:
         except Exception:
             pass
 
-        size = 34
+        self._mascot_frames: Dict[str, ImageTk.PhotoImage] = {}
+        self._mascot_level = 0.0
+        self._mascot_speaking = False
+        self._mascot_start_ts = time.perf_counter()
+        self._badge_drag_pos = (0, 0)
+        self._badge_moved = False
+
+        mascot_dir = BASE_DIR / "assets" / "mascot"
+        has_mascot = all((mascot_dir / f).exists() for f in ("mascot_idle.png", "mascot_talk_mid.png", "mascot_talk_open.png"))
+
         sw = self.root.winfo_screenwidth()
         sh = self.root.winfo_screenheight()
-        self.badge.geometry(f"{size}x{size}+{sw - size - 22}+{sh - size - 64}")
 
-        self.badge_canvas = tk.Canvas(
-            self.badge, width=size, height=size, bg=transparent_key, highlightthickness=0, cursor="hand2"
-        )
-        self.badge_canvas.pack()
-        # 外环 + 内圆状态灯
-        self.badge_bg = self.badge_canvas.create_oval(2, 2, size - 2, size - 2, fill="#0f172a", outline="#334155", width=2)
-        self.badge_dot = self.badge_canvas.create_oval(10, 10, size - 10, size - 10, fill="#f59e0b", outline="")
+        if has_mascot:
+            win_w, win_h = 148, 206
+            self.badge.geometry(f"{win_w}x{win_h}+{sw - win_w - 22}+{sh - win_h - 58}")
+            self.badge_canvas = tk.Canvas(
+                self.badge, width=win_w, height=win_h, bg=transparent_key, highlightthickness=0, cursor="hand2"
+            )
+            self.badge_canvas.pack()
 
-        self.badge_canvas.bind("<Button-1>", lambda _e: self.toggle_console())
+            for key, fname in (("idle", "mascot_idle.png"), ("mid", "mascot_talk_mid.png"), ("open", "mascot_talk_open.png")):
+                im = Image.open(mascot_dir / fname).convert("RGBA")
+                im.thumbnail((128, 178), Image.Resampling.LANCZOS)
+                self._mascot_frames[key] = ImageTk.PhotoImage(im)
+
+            self._mascot_img_id = self.badge_canvas.create_image(
+                win_w // 2, win_h // 2 - 4, image=self._mascot_frames["idle"]
+            )
+            # 脚边状态指示小灯
+            self.badge_dot = self.badge_canvas.create_oval(
+                win_w - 22, win_h - 22, win_w - 8, win_h - 8, fill="#f59e0b", outline="#0f172a", width=2
+            )
+            self._animate_mascot()
+        else:
+            size = 34
+            self.badge.attributes("-alpha", 0.82)
+            self.badge.geometry(f"{size}x{size}+{sw - size - 22}+{sh - size - 64}")
+            self.badge_canvas = tk.Canvas(
+                self.badge, width=size, height=size, bg=transparent_key, highlightthickness=0, cursor="hand2"
+            )
+            self.badge_canvas.pack()
+            self.badge_bg = self.badge_canvas.create_oval(2, 2, size - 2, size - 2, fill="#0f172a", outline="#334155", width=2)
+            self.badge_dot = self.badge_canvas.create_oval(10, 10, size - 10, size - 10, fill="#f59e0b", outline="")
+
+        self.badge_canvas.bind("<ButtonPress-1>", self._on_badge_press)
+        self.badge_canvas.bind("<B1-Motion>", self._on_badge_drag)
+        self.badge_canvas.bind("<ButtonRelease-1>", self._on_badge_release)
         self.badge_canvas.bind("<Button-3>", self._show_context_menu)
+
+    def _on_badge_press(self, event) -> None:
+        self._badge_drag_pos = (event.x, event.y)
+        self._badge_moved = False
+
+    def _on_badge_drag(self, event) -> None:
+        dx = event.x - self._badge_drag_pos[0]
+        dy = event.y - self._badge_drag_pos[1]
+        if abs(dx) > 4 or abs(dy) > 4:
+            self._badge_moved = True
+        x = self.badge.winfo_x() + dx
+        y = self.badge.winfo_y() + dy
+        self.badge.geometry(f"+{x}+{y}")
+
+    def _on_badge_release(self, _event) -> None:
+        if not self._badge_moved:
+            self.toggle_console()
+
+    def set_mascot_speaking(self, speaking: bool) -> None:
+        self._mascot_speaking = speaking
+        if not speaking:
+            self._mascot_level = 0.0
+
+    def set_mascot_audio_level(self, level: float) -> None:
+        self._mascot_level = max(0.0, min(1.0, float(level)))
+
+    def _animate_mascot(self) -> None:
+        if not self._mascot_frames:
+            return
+        try:
+            t = time.perf_counter() - self._mascot_start_ts
+            if self._mascot_speaking:
+                if self._mascot_level > 0.36:
+                    key = "open"
+                elif self._mascot_level > 0.12:
+                    key = "mid"
+                else:
+                    key = "idle"
+                dy = math.sin(t * 7.0) * 4.5 - self._mascot_level * 4.0
+            else:
+                key = "idle"
+                dy = math.sin(t * 2.2) * 5.0
+            self.badge_canvas.itemconfig(self._mascot_img_id, image=self._mascot_frames[key])
+            self.badge_canvas.coords(self._mascot_img_id, 74, int(99 + dy))
+            self.root.after(45, self._animate_mascot)
+        except Exception:
+            pass
 
     def _build_console_window(self) -> None:
         """构建默认隐藏的控制台窗口（左侧深色导航栏 + 右侧内容区，切换一目了然）"""
@@ -554,6 +638,12 @@ class VoiceOverlayWindow:
         self.console.title("离线语音视频控制助手 - 控制台")
         self.console.configure(bg="#0f172a")
         self.console.attributes("-topmost", True)
+        icon_ico = BASE_DIR / "assets" / "mascot" / "app_icon.ico"
+        if icon_ico.exists():
+            try:
+                self.console.iconbitmap(str(icon_ico))
+            except Exception:
+                pass
 
         win_w, win_h = 880, 480
         sw = self.root.winfo_screenwidth()
