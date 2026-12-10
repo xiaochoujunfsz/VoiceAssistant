@@ -289,12 +289,18 @@ class OfflineVoiceEngine(
     private fun createKwsStream() {
         val spotter = kws ?: return
         kwsStream?.release()
+        kwsStream = null
+
         val kwText = PinyinKwsConverter.buildKeywordsString(configProvider().wakeWords, kwsTokens)
-        kwsStream = if (kwText.isNotBlank()) {
-            spotter.createStream(kwText)
-        } else {
-            spotter.createStream()
+        if (kwText.isNotBlank()) {
+            try {
+                kwsStream = spotter.createStream(kwText)
+                return
+            } catch (_: Exception) {
+                // 若自定义唤醒词编码失败，安全回退到内置默认 keywords.txt，避免引擎报错
+            }
         }
+        kwsStream = spotter.createStream("")
     }
 
     private fun recognizeOffline(samples: FloatArray): String {
