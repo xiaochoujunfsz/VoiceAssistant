@@ -11,3 +11,11 @@ build/
 release/
 demo_videos/
 *.spec
+
+# 安卓构建产物与本地缓存
+android/.gradle/
+android/app/build/
+android/app/libs/*.aar
+android/app/src/main/assets/models/
+android/local.properties
+release_apk/

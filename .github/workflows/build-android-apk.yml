@@ -1,0 +1,80 @@
+name: 编译安卓离线版 APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'android/**'
+      - '.github/workflows/build-android-apk.yml'
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 配置 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: 配置 Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: 下载 sherpa-onnx-2.0.4.aar
+        run: |
+          mkdir -p android/app/libs
+          curl -fSL -o android/app/libs/sherpa-onnx-2.0.4.aar \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar
+          ls -lh android/app/libs/sherpa-onnx-2.0.4.aar
+
+      - name: 下载离线 AI 语音模型（KWS + VAD + SenseVoice + VITS TTS）
+        run: |
+          mkdir -p android/app/src/main/assets/models/{kws,asr,vad,tts}
+
+          # 1. KWS 唤醒词模型 (WenetSpeech 3.3M)
+          curl -fSL -o /tmp/kws.tar.bz2 \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01.tar.bz2
+          tar -xjf /tmp/kws.tar.bz2 -C /tmp
+          cp -r /tmp/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/* android/app/src/main/assets/models/kws/
+          printf "x iǎo zh ì zh ù sh ǒu @小智助手\n" > android/app/src/main/assets/models/kws/keywords.txt
+
+          # 2. SenseVoice int8 离线语音识别模型
+          curl -fSL -o android/app/src/main/assets/models/asr/model.int8.onnx \
+            https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx
+          curl -fSL -o android/app/src/main/assets/models/asr/tokens.txt \
+            https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt
+
+          # 3. Silero VAD 语音活动检测模型
+          curl -fSL -o android/app/src/main/assets/models/vad/silero_vad.onnx \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
+
+          # 4. VITS 中文真人音色离线 AI 语音合成模型
+          for f in vits-zh-hf-fanchen-C.onnx lexicon.txt tokens.txt date.fst number.fst phone.fst new_heteronym.fst; do
+            curl -fSL -o "android/app/src/main/assets/models/tts/$f" \
+              "https://huggingface.co/csukuangfj/vits-zh-hf-fanchen-C/resolve/main/$f"
+          done
+
+          du -sh android/app/src/main/assets/models/*
+
+      - name: 编译安卓离线安装包 (APK)
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+
+      - name: 重命名并上传 APK 产物
+        run: |
+          mkdir -p release_apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk release_apk/离线语音视频控制助手_安卓大屏离线版.apk
+          ls -lh release_apk/
+
+      - name: 上传可下载的 APK 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoiceAssistant-Android-Offline-APK
+          path: release_apk/离线语音视频控制助手_安卓大屏离线版.apk
+          retention-days: 30
