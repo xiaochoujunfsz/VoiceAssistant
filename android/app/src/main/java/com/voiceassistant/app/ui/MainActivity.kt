@@ -242,6 +242,10 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnHideConsole).setOnClickListener {
             consoleOverlay.visibility = View.GONE
         }
+        findViewById<Button>(R.id.btnCloseVideo).setOnClickListener {
+            closeVideoAndReturnHome()
+            consoleOverlay.visibility = View.GONE
+        }
         findViewById<Button>(R.id.btnManualWake).setOnClickListener {
             voiceEngine?.triggerManualWake()
         }
@@ -492,6 +496,21 @@ class MainActivity : AppCompatActivity() {
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
         exoPlayer = ExoPlayer.Builder(this, renderersFactory).build()
         exoPlayer.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    if (repo.config.loopVideo) {
+                        exoPlayer.seekTo(0)
+                        exoPlayer.playWhenReady = true
+                    } else {
+                        mainHandler.postDelayed({
+                            if (exoPlayer.playbackState == Player.STATE_ENDED && !usingFallbackVideoView) {
+                                closeVideoAndReturnHome()
+                            }
+                        }, 600L)
+                    }
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 val item = currentVideoItem ?: return
                 val reason = error.errorCodeName
@@ -504,8 +523,15 @@ class MainActivity : AppCompatActivity() {
         playerView.player = exoPlayer
 
         fallbackVideoView.setOnPreparedListener { mp ->
-            mp.isLooping = false
+            mp.isLooping = repo.config.loopVideo
             fallbackVideoView.start()
+        }
+        fallbackVideoView.setOnCompletionListener {
+            if (repo.config.loopVideo) {
+                fallbackVideoView.start()
+            } else {
+                closeVideoAndReturnHome()
+            }
         }
         fallbackVideoView.setOnErrorListener { _, what, extra ->
             val name = currentVideoItem?.name ?: ""
@@ -783,16 +809,10 @@ class MainActivity : AppCompatActivity() {
 
             "close_video" -> {
                 runOnUiThread {
-                    exoPlayer.stop()
-                    fallbackVideoView.stopPlayback()
-                    usingFallbackVideoView = false
-                    playerView.visibility = View.GONE
-                    fallbackVideoView.visibility = View.GONE
-                    standbyView.visibility = View.VISIBLE
-                    setDigitalHumanCornerMode(false)
+                    closeVideoAndReturnHome()
                 }
-                speakIfEnabled("已关闭视频")
-                return true to "已关闭当前视频"
+                speakIfEnabled("已返回主界面")
+                return true to "已关闭视频并返回主界面"
             }
 
             "qa_reply" -> {
@@ -806,6 +826,17 @@ class MainActivity : AppCompatActivity() {
                 return false to fb
             }
         }
+    }
+
+    private fun closeVideoAndReturnHome() {
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+        fallbackVideoView.stopPlayback()
+        usingFallbackVideoView = false
+        playerView.visibility = View.GONE
+        fallbackVideoView.visibility = View.GONE
+        standbyView.visibility = View.VISIBLE
+        setDigitalHumanCornerMode(false)
     }
 
     /**

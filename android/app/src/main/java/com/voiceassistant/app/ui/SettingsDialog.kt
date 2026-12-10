@@ -24,6 +24,7 @@ object SettingsDialog {
         val etWakeReply = view.findViewById<EditText>(R.id.etSetWakeReply)
         val cbTts = view.findViewById<CheckBox>(R.id.cbSetTts)
         val cbFs = view.findViewById<CheckBox>(R.id.cbSetFullscreen)
+        val cbLoop = view.findViewById<CheckBox>(R.id.cbSetLoopVideo)
         val etSpeakerId = view.findViewById<EditText>(R.id.etSetSpeakerId)
         val etSpeed = view.findViewById<EditText>(R.id.etSetSpeed)
         val btnPreview = view.findViewById<Button>(R.id.btnPreviewVoice)
@@ -34,6 +35,7 @@ object SettingsDialog {
         etWakeReply.setText(cfg.wakeReply)
         cbTts.isChecked = cfg.ttsEnabled
         cbFs.isChecked = cfg.autoFullscreen
+        cbLoop.isChecked = cfg.loopVideo
         etSpeakerId.setText(cfg.ttsSpeakerId.toString())
         etSpeed.setText(cfg.ttsSpeed.toString())
         etFallback.setText(cfg.fallbackReply)
@@ -64,6 +66,7 @@ object SettingsDialog {
                 cfg.wakeReply = etWakeReply.text.toString().trim()
                 cfg.ttsEnabled = cbTts.isChecked
                 cfg.autoFullscreen = cbFs.isChecked
+                cfg.loopVideo = cbLoop.isChecked
                 cfg.ttsSpeakerId = etSpeakerId.text.toString().trim().toIntOrNull()?.coerceIn(0, 186) ?: cfg.ttsSpeakerId
                 cfg.ttsSpeed = etSpeed.text.toString().trim().toFloatOrNull()?.coerceIn(0.7f, 1.6f) ?: cfg.ttsSpeed
                 val fb = etFallback.text.toString().trim()

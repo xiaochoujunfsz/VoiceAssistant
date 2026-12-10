@@ -31,6 +31,7 @@ data class AppConfig(
     var ttsSpeed: Float = 1.15f,
     var beepEnabled: Boolean = true,
     var autoFullscreen: Boolean = true,
+    var loopVideo: Boolean = false,
     var fallbackReply: String = "抱歉，我暂时没有对应的操作，您可以说“帮我播放医药视频”或“打开医药文件夹”。",
     var videoRootDir: String = "",
     var industries: MutableList<IndustryConfig> = mutableListOf(),
@@ -50,6 +51,7 @@ data class AppConfig(
         root.put("tts_speed", ttsSpeed.toDouble())
         root.put("beep_enabled", beepEnabled)
         root.put("auto_fullscreen", autoFullscreen)
+        root.put("loop_video", loopVideo)
         root.put("fallback_reply", fallbackReply)
         root.put("video_root_dir", videoRootDir)
 
@@ -132,6 +134,7 @@ data class AppConfig(
             if (obj.has("tts_speed")) cfg.ttsSpeed = obj.optDouble("tts_speed", 1.15).toFloat().coerceIn(0.7f, 1.6f)
             if (obj.has("beep_enabled")) cfg.beepEnabled = obj.optBoolean("beep_enabled", true)
             if (obj.has("auto_fullscreen")) cfg.autoFullscreen = obj.optBoolean("auto_fullscreen", true)
+            if (obj.has("loop_video")) cfg.loopVideo = obj.optBoolean("loop_video", false)
             if (obj.has("fallback_reply")) {
                 val fb = obj.optString("fallback_reply").trim()
                 if (fb.isNotEmpty()) cfg.fallbackReply = fb

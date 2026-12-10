@@ -48,7 +48,10 @@ object CommandParser {
                 return ParsedCommand("forward", rawText = rawText)
             listOf("快退", "后退", "倒退", "往前跳").any { it in text } ->
                 return ParsedCommand("backward", rawText = rawText)
-            listOf("关闭视频", "停止播放", "关掉视频", "退出播放", "关闭播放器").any { it in text } ->
+            listOf(
+                "关闭视频", "关闭播放", "停止播放", "关掉视频", "退出播放", "退出视频", "结束播放", "关闭播放器",
+                "返回主界面", "回到主界面", "返回首页", "回到首页", "返回主页", "回到主页", "退回主界面"
+            ).any { it in text } ->
                 return ParsedCommand("close_video", rawText = rawText)
             listOf("暂停", "停一下", "继续播放", "继续", "恢复播放").any { it in text } ->
                 return ParsedCommand("play_pause", rawText = rawText)

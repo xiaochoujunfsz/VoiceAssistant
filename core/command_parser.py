@@ -193,7 +193,10 @@ def parse_command(raw_text: str, config: Dict) -> ParsedCommand:
         return ParsedCommand(action="exit_fullscreen", raw_text=raw_text)
     if any(k in text for k in ["全屏", "最大化"]):
         return ParsedCommand(action="fullscreen", raw_text=raw_text)
-    if any(k in text for k in ["关闭视频", "关闭播放", "停止播放", "关掉视频", "退出播放"]):
+    if any(k in text for k in [
+        "关闭视频", "关闭播放", "停止播放", "关掉视频", "退出播放", "退出视频", "结束播放",
+        "返回主界面", "回到主界面", "返回首页", "回到首页", "返回主页", "回到主页", "退回主界面"
+    ]):
         return ParsedCommand(action="close_video", raw_text=raw_text)
     if any(k in text for k in ["下一个", "下一部", "下一条", "换一个", "切下一个"]):
         return ParsedCommand(action="next_video", raw_text=raw_text)

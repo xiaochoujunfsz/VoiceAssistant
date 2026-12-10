@@ -67,6 +67,15 @@
                 android:textColor="#F8FAFC" />
         </LinearLayout>
 
+        <CheckBox
+            android:id="@+id/cbSetLoopVideo"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="视频循环播放（不勾选则播完自动退回数字人主界面）"
+            android:textColor="#CBD5E1"
+            android:textSize="13sp" />
+
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

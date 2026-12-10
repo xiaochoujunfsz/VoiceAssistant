@@ -152,6 +152,16 @@
                     android:textStyle="bold" />
 
                 <Button
+                    android:id="@+id/btnCloseVideo"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:layout_marginEnd="8dp"
+                    android:backgroundTint="#DC2626"
+                    android:text="关闭视频"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
+                <Button
                     android:id="@+id/btnManualWake"
                     android:layout_width="wrap_content"
                     android:layout_height="36dp"
