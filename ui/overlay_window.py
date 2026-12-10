@@ -27,10 +27,11 @@ class SettingsDialog(tk.Toplevel):
         parent: tk.Misc,
         cfg_mgr: ConfigManager,
         on_saved: Callable[[], None],
+        on_preview_voice: Optional[Callable[[int, float], None]] = None,
     ):
         super().__init__(parent)
         self.title("离线语音助手 - 设置")
-        self.geometry("690x630")
+        self.geometry("700x670")
         self.configure(bg="#1e293b")
         self.resizable(True, True)
         self.attributes("-topmost", True)
@@ -38,6 +39,7 @@ class SettingsDialog(tk.Toplevel):
 
         self.cfg_mgr = cfg_mgr
         self.on_saved = on_saved
+        self.on_preview_voice = on_preview_voice
         self._old_root_dir = str(cfg_mgr.data.get("video_root_dir", "")).strip()
         self.industries_data: List[Dict] = [
             dict(item) for item in cfg_mgr.data.get("industries", [])
@@ -108,6 +110,36 @@ class SettingsDialog(tk.Toplevel):
             activebackground="#1e293b", activeforeground="#f8fafc",
             font=("Microsoft YaHei UI", 9)
         ).pack(side="left", padx=6)
+
+        row3 = tk.Frame(frame_wake, bg="#1e293b")
+        row3.pack(fill="x", padx=10, pady=(2, 8))
+        tk.Label(
+            row3, text="语音音色(0~186，推荐60/10/30/1)：", bg="#1e293b", fg="#cbd5e1",
+            font=("Microsoft YaHei UI", 9)
+        ).pack(side="left")
+        self.var_speaker_id = tk.StringVar(value=str(self.cfg_mgr.data.get("tts_speaker_id", 60)))
+        tk.Entry(
+            row3, textvariable=self.var_speaker_id, width=6,
+            bg="#0f172a", fg="#f8fafc", insertbackground="#f8fafc",
+            font=("Microsoft YaHei UI", 9)
+        ).pack(side="left", padx=(4, 12))
+
+        tk.Label(
+            row3, text="语速(0.8~1.5)：", bg="#1e293b", fg="#cbd5e1",
+            font=("Microsoft YaHei UI", 9)
+        ).pack(side="left")
+        self.var_speed = tk.StringVar(value=str(self.cfg_mgr.data.get("tts_speed", 1.15)))
+        tk.Entry(
+            row3, textvariable=self.var_speed, width=6,
+            bg="#0f172a", fg="#f8fafc", insertbackground="#f8fafc",
+            font=("Microsoft YaHei UI", 9)
+        ).pack(side="left", padx=(4, 12))
+
+        tk.Button(
+            row3, text="🔊 试听当前音色", command=self._preview_voice,
+            bg="#0284c7", fg="#ffffff", relief="flat", padx=10, pady=2,
+            font=("Microsoft YaHei UI", 9)
+        ).pack(side="left")
 
         # 1.5 兜底话术设置
         frame_fb = tk.LabelFrame(
@@ -299,6 +331,24 @@ class SettingsDialog(tk.Toplevel):
             self.industries_data = [x for x in self.industries_data if x.get("name") != target_name]
             self._refresh_tree()
 
+    def _parse_voice_params(self) -> tuple:
+        try:
+            sid = max(0, min(186, int(self.var_speaker_id.get().strip())))
+        except Exception:
+            sid = int(self.cfg_mgr.data.get("tts_speaker_id", 60))
+        try:
+            spd = round(max(0.7, min(1.6, float(self.var_speed.get().strip()))), 2)
+        except Exception:
+            spd = float(self.cfg_mgr.data.get("tts_speed", 1.15))
+        self.var_speaker_id.set(str(sid))
+        self.var_speed.set(str(spd))
+        return sid, spd
+
+    def _preview_voice(self) -> None:
+        sid, spd = self._parse_voice_params()
+        if self.on_preview_voice:
+            self.on_preview_voice(sid, spd)
+
     def _reload_fields_from_config(self) -> None:
         """从 cfg_mgr 重新回填设置弹窗中的所有控件"""
         self.var_wake.set("，".join(self.cfg_mgr.get_wake_words()))
@@ -307,6 +357,8 @@ class SettingsDialog(tk.Toplevel):
         self.var_beep.set(bool(self.cfg_mgr.data.get("beep_enabled", True)))
         self.var_tts.set(bool(self.cfg_mgr.data.get("tts_enabled", True)))
         self.var_auto_fs.set(bool(self.cfg_mgr.data.get("auto_fullscreen", True)))
+        self.var_speaker_id.set(str(self.cfg_mgr.data.get("tts_speaker_id", 60)))
+        self.var_speed.set(str(self.cfg_mgr.data.get("tts_speed", 1.15)))
         self.var_fallback.set(str(self.cfg_mgr.data.get("fallback_reply", "")))
         self.var_root_dir.set(str(self.cfg_mgr.data.get("video_root_dir", "")))
         self._old_root_dir = str(self.cfg_mgr.data.get("video_root_dir", "")).strip()
@@ -372,11 +424,14 @@ class SettingsDialog(tk.Toplevel):
         if new_root and self._old_root_dir and str(Path(new_root)).lower() != str(Path(self._old_root_dir)).lower():
             self._sync_root_to_industries(silent=True)
 
+        sid, spd = self._parse_voice_params()
         self.cfg_mgr.data["wake_words"] = wake_words
         self.cfg_mgr.data["wake_reply"] = self.var_wake_reply.get().strip()
         self.cfg_mgr.data["kws_threshold"] = round(float(self.var_threshold.get()), 2)
         self.cfg_mgr.data["beep_enabled"] = bool(self.var_beep.get())
         self.cfg_mgr.data["tts_enabled"] = bool(self.var_tts.get())
+        self.cfg_mgr.data["tts_speaker_id"] = sid
+        self.cfg_mgr.data["tts_speed"] = spd
         self.cfg_mgr.data["auto_fullscreen"] = bool(self.var_auto_fs.get())
         self.cfg_mgr.data["fallback_reply"] = self.var_fallback.get().strip() or "抱歉，我暂时没有对应的操作，您可以说“帮我播放医药视频”或“打开医药文件夹”。"
         self.cfg_mgr.data["video_root_dir"] = new_root
@@ -401,12 +456,14 @@ class VoiceOverlayWindow:
         on_simulate_text: Callable[[str], None],
         on_settings_saved: Callable[[], None],
         on_close: Callable[[], None],
+        on_preview_voice: Optional[Callable[[int, float], None]] = None,
     ):
         self.cfg_mgr = cfg_mgr
         self.on_manual_wake = on_manual_wake
         self.on_simulate_text = on_simulate_text
         self.on_settings_saved = on_settings_saved
         self.on_close = on_close
+        self.on_preview_voice = on_preview_voice
 
         self.auto_hide_ms = int(float(cfg_mgr.data.get("ui", {}).get("subtitle_auto_hide_sec", 6.0)) * 1000)
         self._hide_after_id: Optional[str] = None
@@ -932,7 +989,7 @@ class VoiceOverlayWindow:
 
     def _open_settings(self) -> None:
         parent = self.console if self._console_visible else self.badge
-        SettingsDialog(parent, self.cfg_mgr, self._handle_settings_saved)
+        SettingsDialog(parent, self.cfg_mgr, self._handle_settings_saved, self.on_preview_voice)
 
     def _export_config_from_console(self) -> None:
         default_name = f"语音助手配置备份_{datetime.datetime.now().strftime('%Y%m%d_%H%M')}.json"

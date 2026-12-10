@@ -27,6 +27,8 @@ data class AppConfig(
     var maxCommandSec: Float = 10.0f,
     var silenceDurationSec: Float = 0.6f,
     var ttsEnabled: Boolean = true,
+    var ttsSpeakerId: Int = 60,
+    var ttsSpeed: Float = 1.15f,
     var beepEnabled: Boolean = true,
     var autoFullscreen: Boolean = true,
     var fallbackReply: String = "抱歉，我暂时没有对应的操作，您可以说“帮我播放医药视频”或“打开医药文件夹”。",
@@ -44,6 +46,8 @@ data class AppConfig(
         root.put("max_command_sec", maxCommandSec.toDouble())
         root.put("silence_duration_sec", silenceDurationSec.toDouble())
         root.put("tts_enabled", ttsEnabled)
+        root.put("tts_speaker_id", ttsSpeakerId)
+        root.put("tts_speed", ttsSpeed.toDouble())
         root.put("beep_enabled", beepEnabled)
         root.put("auto_fullscreen", autoFullscreen)
         root.put("fallback_reply", fallbackReply)
@@ -124,6 +128,8 @@ data class AppConfig(
             if (obj.has("max_command_sec")) cfg.maxCommandSec = obj.optDouble("max_command_sec", 10.0).toFloat()
             if (obj.has("silence_duration_sec")) cfg.silenceDurationSec = obj.optDouble("silence_duration_sec", 0.6).toFloat()
             if (obj.has("tts_enabled")) cfg.ttsEnabled = obj.optBoolean("tts_enabled", true)
+            if (obj.has("tts_speaker_id")) cfg.ttsSpeakerId = obj.optInt("tts_speaker_id", 60).coerceIn(0, 186)
+            if (obj.has("tts_speed")) cfg.ttsSpeed = obj.optDouble("tts_speed", 1.15).toFloat().coerceIn(0.7f, 1.6f)
             if (obj.has("beep_enabled")) cfg.beepEnabled = obj.optBoolean("beep_enabled", true)
             if (obj.has("auto_fullscreen")) cfg.autoFullscreen = obj.optBoolean("auto_fullscreen", true)
             if (obj.has("fallback_reply")) {

@@ -177,8 +177,14 @@ def _match_qa_pair(text: str, config: Dict) -> Optional[Dict]:
 
 
 def parse_command(raw_text: str, config: Dict) -> ParsedCommand:
-    """将识别到的文本解析为可执行指令"""
-    text = re.sub(r"[，。！？、,.!?\s]+", "", raw_text.strip())
+    """将识别到的文本解析为可执行指令（若包含唤醒词则直接取唤醒词后面的内容）"""
+    cleaned_raw = raw_text.strip()
+    for ww in config.get("wake_words", []):
+        ww_clean = str(ww).strip()
+        if ww_clean and ww_clean in cleaned_raw:
+            idx = cleaned_raw.find(ww_clean)
+            cleaned_raw = cleaned_raw[idx + len(ww_clean):].lstrip("，。！？、,.!?：: ")
+    text = re.sub(r"[，。！？、,.!?\s]+", "", cleaned_raw)
     if not text:
         return ParsedCommand(action="unknown", raw_text=raw_text)
 

@@ -209,10 +209,11 @@ class OfflineVoiceEngine:
         text = stream.result.text.strip()
         # 去除 SenseVoice 可能输出的情感/语种标签（如 <|zh|><|NEUTRAL|>）
         text = re.sub(r"<\|[^|]+\|>", "", text).strip()
-        # 去除句首残留的唤醒词
+        # 去除句中包含的唤醒词，直接取唤醒词后面的命令
         for ww in self.cfg_mgr.get_wake_words():
-            if text.startswith(ww):
-                text = text[len(ww):].lstrip("，。！？、,.!? ")
+            if ww and ww in text:
+                idx = text.find(ww)
+                text = text[idx + len(ww):].lstrip("，。！？、,.!?：: ")
         return text
 
     def _run_loop(self) -> None:
@@ -245,6 +246,8 @@ class OfflineVoiceEngine:
         listen_start_time = 0.0
         last_speech_time = 0.0
         speech_started = False
+        pending_wake_word = ""
+        wake_reply_triggered = True
 
         while not self._stop_event.is_set():
             try:
@@ -253,23 +256,27 @@ class OfflineVoiceEngine:
                 # 处理手动唤醒按键
                 if self._state == "idle" and self._manual_wake_flag:
                     self._manual_wake_flag = False
-                    self._enter_listening_state("手动唤醒")
+                    self._enter_listening_state("手动唤醒", trigger_reply=True)
                     vad_residual = np.array([], dtype=np.float32)
                     command_chunks = []
                     listen_start_time = time.time()
                     last_speech_time = listen_start_time
                     speech_started = False
+                    pending_wake_word = ""
+                    wake_reply_triggered = True
                 continue
 
             if self._state == "idle":
                 if self._manual_wake_flag:
                     self._manual_wake_flag = False
-                    self._enter_listening_state("手动唤醒")
+                    self._enter_listening_state("手动唤醒", trigger_reply=True)
                     vad_residual = np.array([], dtype=np.float32)
                     command_chunks = []
                     listen_start_time = time.time()
                     last_speech_time = listen_start_time
                     speech_started = False
+                    pending_wake_word = ""
+                    wake_reply_triggered = True
                     continue
 
                 with self._engine_lock:
@@ -283,12 +290,15 @@ class OfflineVoiceEngine:
                         self.kws.reset_stream(self.kws_stream)
 
                 if hit:
-                    self._enter_listening_state(hit)
+                    # One-shot 一句连说：先静默监听 0.55 秒，若用户紧接着说命令则直接执行，不抢着喊“我在”
+                    self._enter_listening_state(hit, trigger_reply=False)
                     vad_residual = np.array([], dtype=np.float32)
                     command_chunks = []
                     listen_start_time = time.time()
                     last_speech_time = listen_start_time
                     speech_started = False
+                    pending_wake_word = hit
+                    wake_reply_triggered = False
 
             elif self._state == "listening":
                 now = time.time()
@@ -305,6 +315,18 @@ class OfflineVoiceEngine:
 
                 if self.vad.is_speech_detected():
                     speech_started = True
+                    last_speech_time = now
+                    wake_reply_triggered = True
+                    pending_wake_word = ""
+                elif (not speech_started) and (not wake_reply_triggered) and (now - listen_start_time >= 0.55):
+                    wake_reply_triggered = True
+                    ww = pending_wake_word
+                    pending_wake_word = ""
+                    try:
+                        self.on_wake(ww)
+                    except Exception:
+                        pass
+                    listen_start_time = now
                     last_speech_time = now
 
                 listen_timeout = float(self.cfg_mgr.data.get("listen_timeout_sec", 6.0))
@@ -366,12 +388,13 @@ class OfflineVoiceEngine:
                     wake_str = " / ".join(self.cfg_mgr.get_wake_words())
                     self._set_state("idle", f"待机监听中，请喊「{wake_str}」")
 
-    def _enter_listening_state(self, wake_word: str) -> None:
+    def _enter_listening_state(self, wake_word: str, trigger_reply: bool = True) -> None:
         """切换到唤醒收音状态"""
         if self.vad is not None:
             self.vad.reset()
-        self._set_state("listening", f"已唤醒（{wake_word}），请说出指令...")
-        try:
-            self.on_wake(wake_word)
-        except Exception:
-            pass
+        self._set_state("listening", f"已唤醒（{wake_word}），请直接说出指令...")
+        if trigger_reply:
+            try:
+                self.on_wake(wake_word)
+            except Exception:
+                pass

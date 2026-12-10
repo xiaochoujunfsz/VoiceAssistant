@@ -3,6 +3,7 @@ package com.voiceassistant.app.ui
 import android.app.AlertDialog
 import android.content.Context
 import android.view.LayoutInflater
+import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.Toast
@@ -13,6 +14,7 @@ object SettingsDialog {
     fun show(
         context: Context,
         repo: ConfigRepository,
+        onPreviewVoice: (speakerId: Int, speed: Float) -> Unit,
         onSaved: () -> Unit
     ) {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_settings, null)
@@ -22,6 +24,9 @@ object SettingsDialog {
         val etWakeReply = view.findViewById<EditText>(R.id.etSetWakeReply)
         val cbTts = view.findViewById<CheckBox>(R.id.cbSetTts)
         val cbFs = view.findViewById<CheckBox>(R.id.cbSetFullscreen)
+        val etSpeakerId = view.findViewById<EditText>(R.id.etSetSpeakerId)
+        val etSpeed = view.findViewById<EditText>(R.id.etSetSpeed)
+        val btnPreview = view.findViewById<Button>(R.id.btnPreviewVoice)
         val etFallback = view.findViewById<EditText>(R.id.etSetFallback)
         val etRoot = view.findViewById<EditText>(R.id.etSetVideoRoot)
 
@@ -29,8 +34,18 @@ object SettingsDialog {
         etWakeReply.setText(cfg.wakeReply)
         cbTts.isChecked = cfg.ttsEnabled
         cbFs.isChecked = cfg.autoFullscreen
+        etSpeakerId.setText(cfg.ttsSpeakerId.toString())
+        etSpeed.setText(cfg.ttsSpeed.toString())
         etFallback.setText(cfg.fallbackReply)
         etRoot.setText(cfg.videoRootDir)
+
+        btnPreview.setOnClickListener {
+            val sid = etSpeakerId.text.toString().trim().toIntOrNull()?.coerceIn(0, 186) ?: cfg.ttsSpeakerId
+            val spd = etSpeed.text.toString().trim().toFloatOrNull()?.coerceIn(0.7f, 1.6f) ?: cfg.ttsSpeed
+            etSpeakerId.setText(sid.toString())
+            etSpeed.setText(spd.toString())
+            onPreviewVoice(sid, spd)
+        }
 
         AlertDialog.Builder(context)
             .setTitle("系统设置")
@@ -49,6 +64,8 @@ object SettingsDialog {
                 cfg.wakeReply = etWakeReply.text.toString().trim()
                 cfg.ttsEnabled = cbTts.isChecked
                 cfg.autoFullscreen = cbFs.isChecked
+                cfg.ttsSpeakerId = etSpeakerId.text.toString().trim().toIntOrNull()?.coerceIn(0, 186) ?: cfg.ttsSpeakerId
+                cfg.ttsSpeed = etSpeed.text.toString().trim().toFloatOrNull()?.coerceIn(0.7f, 1.6f) ?: cfg.ttsSpeed
                 val fb = etFallback.text.toString().trim()
                 if (fb.isNotEmpty()) cfg.fallbackReply = fb
                 val root = etRoot.text.toString().trim()

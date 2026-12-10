@@ -46,8 +46,12 @@ class OfflineTtsEngine:
     def __init__(
         self,
         on_speaking_change: Optional[Callable[[bool], None]] = None,
+        speaker_id: int = 60,
+        speed: float = 1.15,
     ):
         self.on_speaking_change = on_speaking_change
+        self.speaker_id = max(0, min(186, int(speaker_id)))
+        self.speed = max(0.7, min(1.6, float(speed)))
         self.tts: Optional[sherpa_onnx.OfflineTts] = None
         self._ready = threading.Event()
         self._stop_event = threading.Event()
@@ -57,6 +61,15 @@ class OfflineTtsEngine:
         self._play_lock = threading.Lock()
         self._gen = 0
         self._worker_thread: Optional[threading.Thread] = None
+
+    def update_voice_params(self, speaker_id: int, speed: float) -> None:
+        sid = max(0, min(186, int(speaker_id)))
+        spd = max(0.7, min(1.6, float(speed)))
+        if sid != self.speaker_id or abs(spd - self.speed) > 1e-3:
+            self.speaker_id = sid
+            self.speed = spd
+            with self._cache_lock:
+                self._cache.clear()
 
     def start(self, warmup_phrases: Optional[list] = None) -> None:
         """启动后台加载与播报线程"""
@@ -127,22 +140,40 @@ class OfflineTtsEngine:
             while len(self._cache) > 64:
                 self._cache.popitem(last=False)
 
+    @staticmethod
+    def _normalize_loudness(samples: np.ndarray) -> np.ndarray:
+        """响度增强与软限幅，让语音饱满清晰有力"""
+        if len(samples) == 0:
+            return samples
+        peak = float(np.max(np.abs(samples)))
+        if peak < 1e-4:
+            return samples
+        rms = float(np.sqrt(np.mean(samples * samples)))
+        gain = min(4.0, max(1.0, 0.17 / max(rms, 0.01)))
+        boosted = samples * gain
+        over = np.abs(boosted) > 0.85
+        if np.any(over):
+            boosted[over] = 0.92 * np.tanh(boosted[over] / 0.92)
+        return boosted.astype(np.float32)
+
     def _synthesize(self, text: str) -> Optional[Tuple[np.ndarray, int]]:
         """合成单段文本为音频数组（自动 LRU 缓存）"""
         clean = text.strip()
         if not clean or self.tts is None:
             return None
-        cached = self._get_cache(clean)
+        cache_key = f"{self.speaker_id}_{self.speed:.2f}_{clean}"
+        cached = self._get_cache(cache_key)
         if cached is not None:
             return cached
 
-        audio = self.tts.generate(clean, sid=0, speed=1.18)
+        audio = self.tts.generate(clean, sid=self.speaker_id, speed=self.speed)
         samples = np.array(audio.samples, dtype=np.float32)
         if len(samples) == 0:
             return None
 
+        samples = self._normalize_loudness(samples)
         res = (samples, audio.sample_rate)
-        self._put_cache(clean, res)
+        self._put_cache(cache_key, res)
         return res
 
     def speak(self, text: str, interrupt: bool = True) -> None:
@@ -184,7 +215,8 @@ class OfflineTtsEngine:
 
     def _play_streaming(self, text: str, gen: int) -> None:
         """长句流式边合成边播，播完自动合并缓存整句"""
-        cached_whole = self._get_cache(text)
+        whole_key = f"{self.speaker_id}_{self.speed:.2f}_{text}"
+        cached_whole = self._get_cache(whole_key)
         if cached_whole is not None:
             sd.play(cached_whole[0], samplerate=cached_whole[1], blocking=True)
             return
@@ -225,7 +257,7 @@ class OfflineTtsEngine:
         t.join(timeout=1.0)
         if gen == self._gen and sample_rate_holder[0] > 0 and len(all_chunks) == len(segments):
             combined = np.concatenate(all_chunks)
-            self._put_cache(text, (combined, sample_rate_holder[0]))
+            self._put_cache(whole_key, (combined, sample_rate_holder[0]))
 
     def _run_worker(self, warmup_phrases: list) -> None:
         try:

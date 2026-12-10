@@ -24,10 +24,14 @@ def main() -> None:
         if engine is not None:
             engine.set_muted(is_speaking)
 
-    tts_engine = OfflineTtsEngine(on_speaking_change=handle_speaking_change)
+    tts_engine = OfflineTtsEngine(
+        on_speaking_change=handle_speaking_change,
+        speaker_id=int(cfg_mgr.data.get("tts_speaker_id", 60)),
+        speed=float(cfg_mgr.data.get("tts_speed", 1.15)),
+    )
     wake_reply = str(cfg_mgr.data.get("wake_reply", "我在")).strip()
     warmups = [wake_reply] if wake_reply else ["我在"]
-    fallback_reply = str(config.get("fallback_reply", "")).strip()
+    fallback_reply = str(cfg_mgr.data.get("fallback_reply", "")).strip()
     if fallback_reply:
         warmups.append(fallback_reply)
     tts_engine.start(warmup_phrases=warmups)
@@ -60,6 +64,10 @@ def main() -> None:
             controller.speak(reply)
 
     def handle_settings_saved() -> None:
+        tts_engine.update_voice_params(
+            int(cfg_mgr.data.get("tts_speaker_id", 60)),
+            float(cfg_mgr.data.get("tts_speed", 1.15)),
+        )
         engine = engine_holder["engine"]
         if engine is not None:
             try:
@@ -69,6 +77,10 @@ def main() -> None:
             except Exception as e:
                 if ui_holder["ui"]:
                     ui_holder["ui"].show_info("重载失败", f"唤醒词重载出错：{e}")
+
+    def handle_preview_voice(speaker_id: int, speed: float) -> None:
+        tts_engine.update_voice_params(speaker_id, speed)
+        tts_engine.speak("您好，欢迎光临展厅，正在为您演示当前语音音色效果。")
 
     def handle_manual_wake() -> None:
         engine = engine_holder["engine"]
@@ -87,6 +99,7 @@ def main() -> None:
         on_simulate_text=handle_text_command,
         on_settings_saved=handle_settings_saved,
         on_close=handle_close,
+        on_preview_voice=handle_preview_voice,
     )
     ui_holder["ui"] = ui
 

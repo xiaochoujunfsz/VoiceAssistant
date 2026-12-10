@@ -106,8 +106,11 @@ object CommandParser {
         var text = raw.trim()
         for (w in wakeWords) {
             val clean = w.trim()
-            if (clean.isNotEmpty() && text.startsWith(clean)) {
-                text = text.removePrefix(clean).trimStart(' ', '，', ',', '。', '！', '!', '？', '?', '、')
+            if (clean.isEmpty()) continue
+            val idx = text.indexOf(clean)
+            if (idx >= 0) {
+                text = text.substring(idx + clean.length)
+                    .trimStart(' ', '，', ',', '。', '！', '!', '？', '?', '、', '：', ':')
             }
         }
         return text.trim()

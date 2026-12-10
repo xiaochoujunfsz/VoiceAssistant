@@ -208,10 +208,21 @@
                         android:id="@+id/btnNavQa"
                         android:layout_width="match_parent"
                         android:layout_height="44dp"
-                        android:layout_marginBottom="10dp"
+                        android:layout_marginBottom="6dp"
                         android:backgroundTint="#1E293B"
                         android:gravity="start|center_vertical"
                         android:text="💬 问答对管理 (0)"
+                        android:textColor="#CBD5E1"
+                        android:textSize="13sp" />
+
+                    <Button
+                        android:id="@+id/btnNavIndustry"
+                        android:layout_width="match_parent"
+                        android:layout_height="44dp"
+                        android:layout_marginBottom="10dp"
+                        android:backgroundTint="#1E293B"
+                        android:gravity="start|center_vertical"
+                        android:text="📁 行业与目录 (0)"
                         android:textColor="#CBD5E1"
                         android:textSize="13sp" />
 
@@ -456,6 +467,157 @@
 
                                 <Button
                                     android:id="@+id/btnQaDelete"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="36dp"
+                                    android:backgroundTint="#DC2626"
+                                    android:text="删除"
+                                    android:textColor="#FFFFFF"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- 页面 3：行业与目录自定义映射（支持同义词与选目录） -->
+                    <LinearLayout
+                        android:id="@+id/pageIndustry"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:orientation="vertical"
+                        android:padding="14dp"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="6dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="行业与目录自定义映射（点选列表项可编辑，支持同义词，如“医药”匹配“医疗,制药”）"
+                                android:textColor="#94A3B8"
+                                android:textSize="12sp" />
+
+                            <Button
+                                android:id="@+id/btnIndDiagnose"
+                                android:layout_width="wrap_content"
+                                android:layout_height="34dp"
+                                android:backgroundTint="#334155"
+                                android:text="🔍 扫描诊断/权限"
+                                android:textColor="#38BDF8"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <ListView
+                            android:id="@+id/lvIndustries"
+                            android:layout_width="match_parent"
+                            android:layout_height="0dp"
+                            android:layout_weight="1"
+                            android:background="#0B1120"
+                            android:divider="#1E293B"
+                            android:dividerHeight="1dp" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:background="#1E293B"
+                            android:orientation="vertical"
+                            android:padding="10dp">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="horizontal">
+
+                                <EditText
+                                    android:id="@+id/etIndName"
+                                    android:layout_width="0dp"
+                                    android:layout_height="38dp"
+                                    android:layout_marginEnd="6dp"
+                                    android:layout_weight="1"
+                                    android:background="#0F172A"
+                                    android:hint="行业名称（如：医药）"
+                                    android:paddingHorizontal="8dp"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textSize="12sp" />
+
+                                <EditText
+                                    android:id="@+id/etIndAliases"
+                                    android:layout_width="0dp"
+                                    android:layout_height="38dp"
+                                    android:layout_weight="1.8"
+                                    android:background="#0F172A"
+                                    android:hint="同义词（逗号分隔，如：医疗,制药,药品,医院）"
+                                    android:paddingHorizontal="8dp"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <EditText
+                                    android:id="@+id/etIndPath"
+                                    android:layout_width="0dp"
+                                    android:layout_height="38dp"
+                                    android:layout_marginEnd="6dp"
+                                    android:layout_weight="1"
+                                    android:background="#0F172A"
+                                    android:hint="对应文件夹路径（可点右侧“选目录”，留空则按关键词全局扫描）"
+                                    android:paddingHorizontal="8dp"
+                                    android:textColor="#F8FAFC"
+                                    android:textColorHint="#64748B"
+                                    android:textSize="12sp" />
+
+                                <Button
+                                    android:id="@+id/btnIndPickDir"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="38dp"
+                                    android:backgroundTint="#334155"
+                                    android:text="选目录"
+                                    android:textColor="#F8FAFC"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:gravity="end"
+                                android:orientation="horizontal">
+
+                                <Button
+                                    android:id="@+id/btnIndSave"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="36dp"
+                                    android:layout_marginEnd="6dp"
+                                    android:backgroundTint="#16A34A"
+                                    android:text="添加/更新并保存"
+                                    android:textColor="#FFFFFF"
+                                    android:textSize="12sp" />
+
+                                <Button
+                                    android:id="@+id/btnIndTest"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="36dp"
+                                    android:layout_marginEnd="6dp"
+                                    android:backgroundTint="#0284C7"
+                                    android:text="测试播放"
+                                    android:textColor="#FFFFFF"
+                                    android:textSize="12sp" />
+
+                                <Button
+                                    android:id="@+id/btnIndDelete"
                                     android:layout_width="wrap_content"
                                     android:layout_height="36dp"
                                     android:backgroundTint="#DC2626"

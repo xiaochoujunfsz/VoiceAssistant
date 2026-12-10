@@ -121,6 +121,8 @@ class OfflineVoiceEngine(
             var listenStartMs = 0L
             var speechStarted = false
             var lastSpeechMs = 0L
+            var pendingWakeWord: String? = null
+            var wakeReplyTriggered = false
 
             while (running.get()) {
                 if (reloadKwsRequested.getAndSet(false)) {
@@ -135,7 +137,12 @@ class OfflineVoiceEngine(
                 if (read <= 0) continue
 
                 if (muted.get()) {
-                    // AI 播报期间丢弃回声音频
+                    // AI 播报期间丢弃回声音频；若正在等待用户说指令则同步刷新计时
+                    if (state == "listening" && !speechStarted) {
+                        val nowMuted = System.currentTimeMillis()
+                        listenStartMs = nowMuted
+                        lastSpeechMs = nowMuted
+                    }
                     continue
                 }
 
@@ -168,8 +175,16 @@ class OfflineVoiceEngine(
                         speechStarted = false
                         listenStartMs = System.currentTimeMillis()
                         lastSpeechMs = listenStartMs
-                        onWake(wokeWord)
-                        onStatusChange("listening", "已唤醒，请说话...")
+                        if (wokeWord == "手动唤醒") {
+                            wakeReplyTriggered = true
+                            pendingWakeWord = null
+                            onWake(wokeWord)
+                        } else {
+                            // One-shot 一句连说：先静默监听 550ms，若用户紧接着说命令则直接执行，不抢着喊“我在”
+                            wakeReplyTriggered = false
+                            pendingWakeWord = wokeWord
+                        }
+                        onStatusChange("listening", "已唤醒，请直接说出指令...")
                     }
                 } else if (state == "listening") {
                     val cfg = configProvider()
@@ -178,18 +193,28 @@ class OfflineVoiceEngine(
 
                     // 结合 Silero VAD 与能量判断说话起止
                     val vadEngine = vad
-                    var isSpeech = false
-                    if (vadEngine != null && samples.size == 512) {
+                    val isSpeech = if (vadEngine != null && samples.size == 512) {
                         vadEngine.acceptWaveform(samples)
-                        isSpeech = vadEngine.isSpeechDetected()
+                        vadEngine.isSpeechDetected()
                     } else {
                         var sum = 0.0
                         for (s in samples) sum += s * s
-                        isSpeech = sqrt(sum / samples.size) > 0.015
+                        sqrt(sum / samples.size) > 0.015
                     }
 
                     if (isSpeech) {
                         speechStarted = true
+                        lastSpeechMs = now
+                        // 用户已紧接着开口说命令，跳过“我在”直接接收命令
+                        wakeReplyTriggered = true
+                        pendingWakeWord = null
+                    } else if (!speechStarted && !wakeReplyTriggered && (now - listenStartMs) >= 550L) {
+                        // 单独喊完唤醒词停顿了 0.55 秒，再回应“我在”并继续等待指令
+                        wakeReplyTriggered = true
+                        val w = pendingWakeWord ?: ""
+                        pendingWakeWord = null
+                        onWake(w)
+                        listenStartMs = now
                         lastSpeechMs = now
                     }
 

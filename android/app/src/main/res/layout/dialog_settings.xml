@@ -71,6 +71,57 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
+            android:text="语音音色编号 (0~186，推荐 60/10/30/1) 与语速 (0.8~1.5)："
+            android:textColor="#CBD5E1"
+            android:textSize="13sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/etSetSpeakerId"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:background="#0F172A"
+                android:hint="音色(0~186)"
+                android:inputType="number"
+                android:paddingHorizontal="10dp"
+                android:textColor="#F8FAFC"
+                android:textSize="13sp" />
+
+            <EditText
+                android:id="@+id/etSetSpeed"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:background="#0F172A"
+                android:hint="语速(如1.15)"
+                android:inputType="numberDecimal"
+                android:paddingHorizontal="10dp"
+                android:textColor="#F8FAFC"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnPreviewVoice"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:backgroundTint="#0284C7"
+                android:text="🔊 试听"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
             android:text="兜底话术（未命中指令和问答对时显示与播报）："
             android:textColor="#CBD5E1"
             android:textSize="13sp" />

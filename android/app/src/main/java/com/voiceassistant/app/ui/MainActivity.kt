@@ -1,6 +1,7 @@
 package com.voiceassistant.app.ui
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,8 +10,11 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
+import android.provider.Settings
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -42,6 +46,7 @@ import com.voiceassistant.app.core.OfflineVoiceEngine
 import com.voiceassistant.app.core.VideoItem
 import com.voiceassistant.app.core.VideoScanner
 import com.voiceassistant.app.model.ConfigRepository
+import com.voiceassistant.app.model.IndustryConfig
 import com.voiceassistant.app.model.QaPair
 import java.io.File
 import java.text.SimpleDateFormat
@@ -70,8 +75,10 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var btnNavRun: Button
     private lateinit var btnNavQa: Button
+    private lateinit var btnNavIndustry: Button
     private lateinit var pageRun: View
     private lateinit var pageQa: View
+    private lateinit var pageIndustry: View
     private lateinit var tvConsoleRecognized: TextView
     private lateinit var tvConsoleFeedback: TextView
     private lateinit var etSimulateInput: EditText
@@ -80,6 +87,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etQaQuestion: EditText
     private lateinit var etQaSimilar: EditText
     private lateinit var etQaAnswer: EditText
+
+    private lateinit var lvIndustries: ListView
+    private lateinit var etIndName: EditText
+    private lateinit var etIndAliases: EditText
+    private lateinit var etIndPath: EditText
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var hideSubtitleRunnable: Runnable? = null
@@ -113,14 +125,28 @@ class MainActivity : AppCompatActivity() {
                     ?: throw IllegalStateException("无法读取文件内容")
                 val imported = repo.importFromJsonString(jsonStr)
                 refreshQaList()
+                refreshIndustryList()
                 voiceEngine?.reloadKeywords()
                 Toast.makeText(
                     this,
-                    "导入成功！唤醒词：${imported.wakeWords.joinToString("/")}，问答对：${imported.qaPairs.size}条",
+                    "导入成功！唤醒词：${imported.wakeWords.joinToString("/")}，行业：${imported.industries.size}个，问答对：${imported.qaPairs.size}条",
                     Toast.LENGTH_LONG
                 ).show()
             } catch (e: Exception) {
                 Toast.makeText(this, "导入失败：${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private val pickDirLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            val resolved = resolveTreeUriToPath(uri)
+            if (resolved != null) {
+                etIndPath.setText(resolved)
+            } else {
+                Toast.makeText(this, "已选择目录，请确认路径格式", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -135,6 +161,7 @@ class MainActivity : AppCompatActivity() {
         initPlayer()
         initTts()
         refreshQaList()
+        refreshIndustryList()
         requestNeededPermissions()
     }
 
@@ -183,8 +210,10 @@ class MainActivity : AppCompatActivity() {
 
         btnNavRun = findViewById(R.id.btnNavRun)
         btnNavQa = findViewById(R.id.btnNavQa)
+        btnNavIndustry = findViewById(R.id.btnNavIndustry)
         pageRun = findViewById(R.id.pageRun)
         pageQa = findViewById(R.id.pageQa)
+        pageIndustry = findViewById(R.id.pageIndustry)
         tvConsoleRecognized = findViewById(R.id.tvConsoleRecognized)
         tvConsoleFeedback = findViewById(R.id.tvConsoleFeedback)
         etSimulateInput = findViewById(R.id.etSimulateInput)
@@ -193,6 +222,11 @@ class MainActivity : AppCompatActivity() {
         etQaQuestion = findViewById(R.id.etQaQuestion)
         etQaSimilar = findViewById(R.id.etQaSimilar)
         etQaAnswer = findViewById(R.id.etQaAnswer)
+
+        lvIndustries = findViewById(R.id.lvIndustries)
+        etIndName = findViewById(R.id.etIndName)
+        etIndAliases = findViewById(R.id.etIndAliases)
+        etIndPath = findViewById(R.id.etIndPath)
 
         findViewById<View>(R.id.btnFloatingDot).setOnClickListener {
             consoleOverlay.visibility = if (consoleOverlay.visibility == View.VISIBLE) View.GONE else View.VISIBLE
@@ -206,11 +240,21 @@ class MainActivity : AppCompatActivity() {
 
         btnNavRun.setOnClickListener { switchConsoleTab("run") }
         btnNavQa.setOnClickListener { switchConsoleTab("qa") }
+        btnNavIndustry.setOnClickListener { switchConsoleTab("industry") }
 
         findViewById<Button>(R.id.btnOpenSettings).setOnClickListener {
-            SettingsDialog.show(this, repo) {
-                voiceEngine?.reloadKeywords()
-            }
+            SettingsDialog.show(
+                context = this,
+                repo = repo,
+                onPreviewVoice = { sid, spd ->
+                    ttsEngine.updateVoiceParams(sid, spd)
+                    ttsEngine.speak("您好，欢迎光临展厅，正在为您演示当前语音音色效果。")
+                },
+                onSaved = {
+                    ttsEngine.updateVoiceParams(repo.config.ttsSpeakerId, repo.config.ttsSpeed)
+                    voiceEngine?.reloadKeywords()
+                }
+            )
         }
 
         findViewById<Button>(R.id.btnExportCfg).setOnClickListener {
@@ -275,24 +319,117 @@ class MainActivity : AppCompatActivity() {
             val q = etQaQuestion.text.toString().trim()
             if (q.isNotEmpty()) handleRecognizedText(q)
         }
+
+        // 行业与目录自定义映射
+        lvIndustries.setOnItemClickListener { _, _, position, _ ->
+            val item = repo.config.industries.getOrNull(position) ?: return@setOnItemClickListener
+            etIndName.setText(item.name)
+            etIndAliases.setText(item.aliases.joinToString("，"))
+            etIndPath.setText(item.path)
+        }
+
+        findViewById<Button>(R.id.btnIndPickDir).setOnClickListener {
+            pickDirLauncher.launch(null)
+        }
+
+        findViewById<Button>(R.id.btnIndSave).setOnClickListener {
+            val name = etIndName.text.toString().trim()
+            if (name.isEmpty()) {
+                Toast.makeText(this, "请填写行业名称", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val aliases = etIndAliases.text.toString()
+                .replace("，", ",")
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toMutableList()
+            val path = etIndPath.text.toString().trim()
+            repo.config.industries.removeAll { it.name.equals(name, ignoreCase = true) }
+            repo.config.industries.add(IndustryConfig(name, aliases, path))
+            repo.save()
+            refreshIndustryList()
+            etIndName.setText("")
+            etIndAliases.setText("")
+            etIndPath.setText("")
+            Toast.makeText(this, "行业映射已保存", Toast.LENGTH_SHORT).show()
+        }
+
+        findViewById<Button>(R.id.btnIndDelete).setOnClickListener {
+            val name = etIndName.text.toString().trim()
+            if (name.isNotEmpty()) {
+                repo.config.industries.removeAll { it.name.equals(name, ignoreCase = true) }
+                repo.save()
+                refreshIndustryList()
+                etIndName.setText("")
+                etIndAliases.setText("")
+                etIndPath.setText("")
+            }
+        }
+
+        findViewById<Button>(R.id.btnIndTest).setOnClickListener {
+            val name = etIndName.text.toString().trim()
+            if (name.isNotEmpty()) handleRecognizedText("帮我播放${name}视频")
+        }
+
+        findViewById<Button>(R.id.btnIndDiagnose).setOnClickListener {
+            showVideoDiagnosticsDialog()
+        }
+    }
+
+    private fun showVideoDiagnosticsDialog() {
+        Toast.makeText(this, "正在扫描本机与外接 U 盘视频...", Toast.LENGTH_SHORT).show()
+        Thread {
+            val report = VideoScanner.buildDiagnostics(this, repo.config)
+            val needAllFiles = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()
+            runOnUiThread {
+                val builder = AlertDialog.Builder(this)
+                    .setTitle("大屏视频扫描诊断")
+                    .setMessage(report)
+                    .setNegativeButton("关闭", null)
+                if (needAllFiles) {
+                    builder.setPositiveButton("去开启所有文件权限") { _, _ ->
+                        openAllFilesAccessSettings()
+                    }
+                }
+                builder.show()
+            }
+        }.start()
+    }
+
+    private fun openAllFilesAccessSettings() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        try {
+            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            } catch (_: Exception) {
+                Toast.makeText(this, "请在系统设置 → 应用权限中开启“所有文件访问权限”", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun switchConsoleTab(tab: String) {
-        if (tab == "run") {
-            pageRun.visibility = View.VISIBLE
-            pageQa.visibility = View.GONE
-            btnNavRun.setBackgroundColor(Color.parseColor("#0284C7"))
-            btnNavRun.setTextColor(Color.WHITE)
-            btnNavQa.setBackgroundColor(Color.parseColor("#1E293B"))
-            btnNavQa.setTextColor(Color.parseColor("#CBD5E1"))
-        } else {
-            pageRun.visibility = View.GONE
-            pageQa.visibility = View.VISIBLE
-            btnNavQa.setBackgroundColor(Color.parseColor("#0284C7"))
-            btnNavQa.setTextColor(Color.WHITE)
-            btnNavRun.setBackgroundColor(Color.parseColor("#1E293B"))
-            btnNavRun.setTextColor(Color.parseColor("#CBD5E1"))
-        }
+        val activeBg = Color.parseColor("#0284C7")
+        val inactiveBg = Color.parseColor("#1E293B")
+        val inactiveFg = Color.parseColor("#CBD5E1")
+
+        pageRun.visibility = if (tab == "run") View.VISIBLE else View.GONE
+        pageQa.visibility = if (tab == "qa") View.VISIBLE else View.GONE
+        pageIndustry.visibility = if (tab == "industry") View.VISIBLE else View.GONE
+
+        btnNavRun.setBackgroundColor(if (tab == "run") activeBg else inactiveBg)
+        btnNavRun.setTextColor(if (tab == "run") Color.WHITE else inactiveFg)
+
+        btnNavQa.setBackgroundColor(if (tab == "qa") activeBg else inactiveBg)
+        btnNavQa.setTextColor(if (tab == "qa") Color.WHITE else inactiveFg)
+
+        btnNavIndustry.setBackgroundColor(if (tab == "industry") activeBg else inactiveBg)
+        btnNavIndustry.setTextColor(if (tab == "industry") Color.WHITE else inactiveFg)
     }
 
     private fun refreshQaList() {
@@ -302,7 +439,42 @@ class MainActivity : AppCompatActivity() {
             val sim = if (qa.similarQuestions.isEmpty()) "" else " [${qa.similarQuestions.joinToString("/")}]"
             "${qa.question}$sim\n→ ${qa.answer}"
         }
-        lvQaPairs.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, display)
+        lvQaPairs.adapter = ArrayAdapter(this, R.layout.item_dark_list, display)
+    }
+
+    private fun refreshIndustryList() {
+        val list = repo.config.industries
+        btnNavIndustry.text = "📁 行业与目录 (${list.size})"
+        val display = list.map { ind ->
+            val aliasStr = if (ind.aliases.isEmpty()) "" else " [同义词: ${ind.aliases.joinToString("/")}]"
+            val pathStr = ind.path.ifBlank { "（未指定目录，按关键词全局扫描）" }
+            "${ind.name}$aliasStr\n→ $pathStr"
+        }
+        lvIndustries.adapter = ArrayAdapter(this, R.layout.item_dark_list, display)
+    }
+
+    /**
+     * 将系统文件夹选择器返回的 Tree URI 解析为实际本地/U盘目录路径
+     */
+    private fun resolveTreeUriToPath(treeUri: Uri): String? {
+        return try {
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            val parts = docId.split(":", limit = 2)
+            if (parts.size == 2) {
+                val vol = parts[0]
+                val rel = parts[1].trimStart('/')
+                if (vol.equals("primary", ignoreCase = true)) {
+                    val base = Environment.getExternalStorageDirectory().absolutePath
+                    if (rel.isEmpty()) base else "$base/$rel"
+                } else {
+                    if (rel.isEmpty()) "/storage/$vol" else "/storage/$vol/$rel"
+                }
+            } else {
+                treeUri.path
+            }
+        } catch (_: Exception) {
+            treeUri.path
+        }
     }
 
     private fun initPlayer() {
@@ -344,6 +516,7 @@ class MainActivity : AppCompatActivity() {
         ttsEngine = OfflineTtsEngine(this) { isSpeaking ->
             voiceEngine?.setMuted(isSpeaking)
         }
+        ttsEngine.updateVoiceParams(repo.config.ttsSpeakerId, repo.config.ttsSpeed)
         val warmups = mutableListOf(repo.config.wakeReply.ifBlank { "我在" })
         if (repo.config.fallbackReply.isNotBlank()) {
             warmups.add(repo.config.fallbackReply)
@@ -488,7 +661,12 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 if (videos.isEmpty()) {
-                    val msg = "未找到与「$label」相关的视频文件（请将视频放入 Movies 或 Download 目录）"
+                    val needAllFiles = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()
+                    val msg = if (needAllFiles) {
+                        "未找到与「$label」相关的视频（大屏尚未开启“所有文件访问权限”，请打开控制台→行业与目录→扫描诊断开启）"
+                    } else {
+                        "未找到与「$label」相关的视频（请打开控制台→行业与目录→扫描诊断查看已识别路径）"
+                    }
                     speakIfEnabled("没有找到${label}相关的视频")
                     return false to msg
                 }

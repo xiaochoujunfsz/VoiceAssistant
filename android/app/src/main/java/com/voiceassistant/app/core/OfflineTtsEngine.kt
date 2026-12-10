@@ -11,6 +11,9 @@ import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+import kotlin.math.sqrt
+import kotlin.math.tanh
 
 /**
  * 安卓纯离线 AI 真人音色语音合成引擎（VITS + 流式分段边合边播）
@@ -35,8 +38,23 @@ class OfflineTtsEngine(
     }
 
     @Volatile
+    private var speakerId: Int = 60
+    @Volatile
+    private var speed: Float = 1.15f
+
+    @Volatile
     private var currentTrack: AudioTrack? = null
     private var workerThread: Thread? = null
+
+    fun updateVoiceParams(newSpeakerId: Int, newSpeed: Float) {
+        val sid = newSpeakerId.coerceIn(0, 186)
+        val spd = newSpeed.coerceIn(0.7f, 1.6f)
+        if (sid != speakerId || spd != speed) {
+            speakerId = sid
+            speed = spd
+            synchronized(cache) { cache.clear() }
+        }
+    }
 
     fun start(warmupPhrases: List<String> = listOf("我在")) {
         if (running.getAndSet(true)) return
@@ -128,16 +146,47 @@ class OfflineTtsEngine(
         val engine = tts ?: return null
         val clean = seg.trim()
         if (clean.isEmpty()) return null
-        getCached(clean)?.let { return it }
+        val cacheKey = "${speakerId}_${"%.2f".format(speed)}_$clean"
+        getCached(cacheKey)?.let { return it }
         return try {
-            val audio = engine.generate(text = clean, sid = 0, speed = 1.18f)
+            val audio = engine.generate(text = clean, sid = speakerId, speed = speed)
             if (audio.samples.isEmpty()) return null
-            val pair = audio.samples to audio.sampleRate
-            putCache(clean, pair)
+            val boosted = normalizeLoudness(audio.samples)
+            val pair = boosted to audio.sampleRate
+            putCache(cacheKey, pair)
             pair
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * 响度增强与软限幅：解决 VITS 原生输出音量偏小、听起来有气无力的问题
+     */
+    private fun normalizeLoudness(samples: FloatArray): FloatArray {
+        if (samples.isEmpty()) return samples
+        var sumSq = 0.0
+        var peak = 0f
+        for (s in samples) {
+            sumSq += s * s
+            val a = abs(s)
+            if (a > peak) peak = a
+        }
+        if (peak < 1e-4f) return samples
+        val rms = sqrt(sumSq / samples.size).toFloat()
+        val targetRms = 0.17f
+        val gain = (targetRms / maxOf(rms, 0.01f)).coerceIn(1.0f, 4.0f)
+        val out = FloatArray(samples.size)
+        for (i in samples.indices) {
+            val v = samples[i] * gain
+            // 超过 0.85 时用 tanh 柔和压缩，声音饱满不破音
+            out[i] = if (abs(v) > 0.85f) {
+                (0.92 * tanh(v / 0.92)).toFloat()
+            } else {
+                v
+            }
+        }
+        return out
     }
 
     private fun synthesizeWhole(text: String): Pair<FloatArray, Int>? {
@@ -190,8 +239,9 @@ class OfflineTtsEngine(
 
             onSpeakingChange(true)
             try {
+                val wholeKey = "${speakerId}_${"%.2f".format(speed)}_$text"
                 // 1. 若整句已命中缓存，直接 0 延迟播报
-                val cachedWhole = getCached(text)
+                val cachedWhole = getCached(wholeKey)
                 if (cachedWhole != null) {
                     playStreamChunks(listOf(cachedWhole), gen)
                 } else {
@@ -238,7 +288,7 @@ class OfflineTtsEngine(
                                 System.arraycopy(arr, 0, combined, offset, arr.size)
                                 offset += arr.size
                             }
-                            putCache(text, combined to sampleRate)
+                            putCache(wholeKey, combined to sampleRate)
                         }
                     }
                 }
