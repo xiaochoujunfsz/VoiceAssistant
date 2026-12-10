@@ -66,6 +66,17 @@ class OfflineVoiceEngine:
 
         self._state = "loading"  # loading, idle, listening, recognizing
         self._manual_wake_flag = False
+        self._muted = False
+
+    def set_muted(self, muted: bool) -> None:
+        """播报 AI 语音时短暂静音麦克风输入，防止喇叭回声被自己录进去"""
+        self._muted = muted
+        if muted:
+            while not self._audio_queue.empty():
+                try:
+                    self._audio_queue.get_nowait()
+                except queue.Empty:
+                    break
 
     def _set_state(self, state: str, message: str) -> None:
         self._state = state
@@ -175,7 +186,7 @@ class OfflineVoiceEngine:
 
     def _audio_callback(self, indata, frames, time_info, status) -> None:
         """sounddevice 麦克风采集回调"""
-        if self._stop_event.is_set():
+        if self._stop_event.is_set() or self._muted:
             return
         samples = indata[:, 0].copy().astype(np.float32)
         self._audio_queue.put(samples)

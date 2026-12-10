@@ -4,6 +4,7 @@ import os
 import random
 import subprocess
 import threading
+import time
 import winsound
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -16,16 +17,48 @@ VIDEO_EXTENSIONS = {
     ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".ts", ".mpg", ".mpeg"
 }
 
+# 扫描时自动跳过的大型/系统目录，防止卡顿
+SKIP_DIR_NAMES = {
+    "node_modules", ".git", ".svn", ".venv", "venv", "__pycache__",
+    "appdata", "$recycle.bin", "system volume information", "windows",
+    "program files", "program files (x86)", "programdata",
+}
+
+# 常见 Windows 视频播放器进程名（切换视频时自动先关掉上一个播放器）
+KNOWN_PLAYER_PROCESSES = [
+    "Microsoft.Media.Player.exe",
+    "Video.UI.exe",
+    "wmplayer.exe",
+    "PotPlayerMini64.exe",
+    "PotPlayerMini.exe",
+    "PotPlayer64.exe",
+    "PotPlayer.exe",
+    "vlc.exe",
+    "mpv.exe",
+    "QQPlayer.exe",
+    "APlayer.exe",
+    "ShooterPlayer.exe",
+    "mpc-hc64.exe",
+    "mpc-be64.exe",
+    "XMP.exe",
+    "StormPlayer.exe",
+]
+
+CREATE_NO_WINDOW = 0x08000000
+
 
 class SystemController:
     """执行文件夹打开、视频播放与播放器控制"""
 
-    def __init__(self, config_getter):
+    def __init__(self, config_getter, tts_engine=None):
         self._get_config = config_getter
+        self.tts_engine = tts_engine
         self.current_playlist: List[Path] = []
         self.current_index: int = -1
         self.current_industry: str = ""
         self._tts_lock = threading.Lock()
+        self._last_player_proc: Optional[subprocess.Popen] = None
+        self._video_opened: bool = False
         # 禁用 pyautogui 角落防误触抛异常
         pyautogui.FAILSAFE = False
 
@@ -45,9 +78,12 @@ class SystemController:
         threading.Thread(target=_beep, daemon=True).start()
 
     def speak(self, text: str) -> None:
-        """可选离线语音播报（异步执行，避免卡住主线程）"""
+        """离线 AI 语音播报（优先使用本地 VITS 真人音色，未就绪时自动回退系统语音）"""
         cfg = self._get_config()
-        if not cfg.get("tts_enabled", False) or not text:
+        if not cfg.get("tts_enabled", True) or not text:
+            return
+        if self.tts_engine is not None:
+            self.tts_engine.speak(text, interrupt=True)
             return
 
         def _run():
@@ -64,15 +100,48 @@ class SystemController:
 
         threading.Thread(target=_run, daemon=True).start()
 
-    def _scan_videos(self, directory: Path, recursive: bool = True) -> List[Path]:
-        """扫描指定目录下的所有视频文件"""
+    def _scan_videos(
+        self,
+        directory: Path,
+        recursive: bool = True,
+        max_depth: int = 3,
+        max_entries: int = 4000,
+        timeout_sec: float = 2.0,
+    ) -> List[Path]:
+        """使用 os.scandir 安全快速扫描视频文件（限制深度与耗时，防止卡死）"""
         if not directory.exists() or not directory.is_dir():
             return []
+
         files: List[Path] = []
-        iterator = directory.rglob("*") if recursive else directory.iterdir()
-        for p in iterator:
-            if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS:
-                files.append(p)
+        scanned = 0
+        deadline = time.monotonic() + timeout_sec
+
+        def _walk(cur_dir: Path, depth: int) -> None:
+            nonlocal scanned
+            if scanned >= max_entries or time.monotonic() > deadline:
+                return
+            try:
+                with os.scandir(cur_dir) as it:
+                    for entry in it:
+                        scanned += 1
+                        if scanned >= max_entries or time.monotonic() > deadline:
+                            break
+                        try:
+                            if entry.is_file(follow_symlinks=False):
+                                _, ext = os.path.splitext(entry.name)
+                                if ext.lower() in VIDEO_EXTENSIONS:
+                                    files.append(Path(entry.path))
+                            elif recursive and depth < max_depth and entry.is_dir(follow_symlinks=False):
+                                name_lower = entry.name.lower()
+                                if entry.name.startswith(".") or name_lower in SKIP_DIR_NAMES:
+                                    continue
+                                _walk(Path(entry.path), depth + 1)
+                        except OSError:
+                            continue
+            except OSError:
+                return
+
+        _walk(directory, 0)
         files.sort(key=lambda x: x.name.lower())
         return files
 
@@ -140,14 +209,99 @@ class SystemController:
 
         return []
 
+    def _get_running_players(self) -> List[str]:
+        """查询当前正在运行的已知视频播放器进程名（无黑框）"""
+        try:
+            out = subprocess.check_output(
+                ["tasklist", "/FO", "CSV", "/NH"],
+                creationflags=CREATE_NO_WINDOW,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="gbk",
+                errors="ignore",
+                timeout=3,
+            )
+            running_lower = set()
+            for line in out.splitlines():
+                line = line.strip()
+                if line.startswith('"'):
+                    proc_name = line.split('"', 2)[1]
+                    running_lower.add(proc_name.lower())
+            return [p for p in KNOWN_PLAYER_PROCESSES if p.lower() in running_lower]
+        except Exception:
+            return []
+
+    def _close_previous_video(self) -> bool:
+        """关闭上一个正在播放的视频播放器，返回是否关闭了进程"""
+        closed = False
+        if self._last_player_proc is not None:
+            try:
+                if self._last_player_proc.poll() is None:
+                    self._last_player_proc.terminate()
+                    closed = True
+            except Exception:
+                pass
+            self._last_player_proc = None
+
+        running = self._get_running_players()
+        for proc_name in running:
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/IM", proc_name],
+                    creationflags=CREATE_NO_WINDOW,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3,
+                )
+                closed = True
+            except Exception:
+                pass
+
+        if closed:
+            time.sleep(0.35)
+        self._video_opened = False
+        return closed
+
+    def _send_fullscreen_key(self) -> None:
+        """根据当前播放器类型发送对应的全屏快捷键"""
+        running = [p.lower() for p in self._get_running_players()]
+        if any("vlc" in p for p in running):
+            pyautogui.press("f")
+        elif any("potplayer" in p for p in running):
+            pyautogui.press("enter")
+        elif any(p in ("microsoft.media.player.exe", "video.ui.exe", "wmplayer.exe") for p in running):
+            pyautogui.hotkey("alt", "enter")
+        else:
+            # 通用播放器默认优先使用 Alt+Enter
+            pyautogui.hotkey("alt", "enter")
+
     def _launch_video(self, video_path: Path) -> None:
-        """调用系统默认播放器或自定义播放器播放视频"""
+        """先关闭上一个视频，再打开新视频并按配置默认全屏播放"""
         cfg = self._get_config()
+
+        # 若已有打开的视频播放器，先关掉再播放新视频
+        if self._video_opened or self._last_player_proc is not None or self._get_running_players():
+            self._close_previous_video()
+
         player = str(cfg.get("video_player_path", "")).strip()
         if player and Path(player).exists():
-            subprocess.Popen([player, str(video_path)])
+            self._last_player_proc = subprocess.Popen([player, str(video_path)])
         else:
             os.startfile(str(video_path))
+        self._video_opened = True
+
+        # 默认自动全屏打开（异步延迟触发，等待播放器窗口加载完成）
+        if cfg.get("auto_fullscreen", True):
+            delay = float(cfg.get("fullscreen_delay_sec", 1.3))
+
+            def _do_fullscreen():
+                time.sleep(max(0.5, delay))
+                try:
+                    self._send_fullscreen_key()
+                except Exception:
+                    pass
+
+            threading.Thread(target=_do_fullscreen, daemon=True).start()
 
     def execute(self, cmd: ParsedCommand) -> Tuple[bool, str]:
         """执行解析后的指令，返回 (是否成功, 显示在屏幕上的反馈信息)"""
@@ -191,10 +345,16 @@ class SystemController:
 
             if not videos:
                 if cmd.keyword:
-                    return False, f"在桌面/视频目录中未找到包含「{cmd.keyword}」的视频文件"
+                    msg = f"在桌面/视频目录中未找到包含「{cmd.keyword}」的视频文件"
+                    self.speak(f"没有找到包含{cmd.keyword}的视频")
+                    return False, msg
                 if not target or not target.exists():
-                    return False, f"未找到 [{label}] 对应的文件夹或匹配的视频文件"
-                return False, f"目录 [{label}] 中暂无视频文件（支持 mp4/mkv/avi 等）"
+                    msg = f"未找到 [{label}] 对应的文件夹或匹配的视频文件"
+                    self.speak(f"没有找到{label}相关的视频")
+                    return False, msg
+                msg = f"目录 [{label}] 中暂无视频文件（支持 mp4/mkv/avi 等）"
+                self.speak(f"{label}文件夹中暂时没有视频")
+                return False, msg
 
             if cmd.sort_mode == "latest":
                 videos.sort(key=lambda p: p.stat().st_mtime, reverse=True)
@@ -241,7 +401,7 @@ class SystemController:
             return True, "已执行：暂停 / 继续播放"
 
         if cmd.action == "fullscreen":
-            pyautogui.press(hotkeys.get("fullscreen", "f"))
+            self._send_fullscreen_key()
             return True, "已执行：切换全屏"
 
         if cmd.action == "exit_fullscreen":
@@ -272,8 +432,18 @@ class SystemController:
             pyautogui.press(hotkeys.get("mute", "volumemute"))
             return True, "已执行：静音 / 取消静音"
 
+        if cmd.action == "qa_reply":
+            answer = str(cmd.extra.get("answer", "")).strip()
+            if answer:
+                self.speak(answer)
+                return True, answer
+
         if cmd.action == "close_video":
-            pyautogui.hotkey("alt", "f4")
+            if not self._close_previous_video():
+                pyautogui.hotkey("alt", "f4")
+            self.speak("已关闭视频")
             return True, "已执行：关闭当前播放器窗口"
 
-        return False, f"未匹配到可执行指令（可说“帮我播放医药视频”“打开医药文件夹”“暂停”“全屏”等）"
+        fallback = str(cfg.get("fallback_reply", "")).strip() or "抱歉，我暂时没有对应的操作，您可以说“帮我播放医药视频”或“打开医药文件夹”。"
+        self.speak(fallback)
+        return False, fallback

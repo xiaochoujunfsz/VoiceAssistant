@@ -1,5 +1,6 @@
 """离线语音指令解析模块：将识别出的中文文本解析为结构化操作指令"""
 
+import difflib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -112,6 +113,69 @@ def _extract_search_keyword(text: str) -> str:
     return s.strip()
 
 
+def _normalize_qa_text(s: str) -> str:
+    """去除标点和空白，统一小写用于问答匹配"""
+    return re.sub(r"[，。！？、,.!?\s；;：:\"'“”‘’（）()]+", "", s.strip()).lower()
+
+
+def _match_qa_pair(text: str, config: Dict) -> Optional[Dict]:
+    """
+    在配置的问答对（含相似问）中匹配最合适的回复：
+    1. 精确相等或包含匹配（优先匹配更长的问句）
+    2. 模糊相似度匹配（SequenceMatcher + 字符重合率综合 >= 0.62）
+    """
+    qa_pairs = config.get("qa_pairs", [])
+    if not qa_pairs or not text:
+        return None
+
+    norm_input = _normalize_qa_text(text)
+    if not norm_input:
+        return None
+
+    best_exact: Optional[tuple] = None
+    best_fuzzy: Optional[tuple] = None
+
+    for item in qa_pairs:
+        q_main = str(item.get("question", "")).strip()
+        answer = str(item.get("answer", "")).strip()
+        if not q_main or not answer:
+            continue
+        similar_list = [str(s).strip() for s in item.get("similar_questions", []) if str(s).strip()]
+        all_questions = [q_main] + similar_list
+
+        for q in all_questions:
+            norm_q = _normalize_qa_text(q)
+            if not norm_q:
+                continue
+
+            # 1. 完全相等或高度包含
+            if norm_input == norm_q:
+                return {"question": q_main, "matched": q, "answer": answer}
+            if len(norm_q) >= 2 and (norm_q in norm_input or norm_input in norm_q):
+                # 防止单字/超短词误命中
+                overlap_ratio = min(len(norm_q), len(norm_input)) / max(len(norm_q), len(norm_input))
+                if overlap_ratio >= 0.45:
+                    score = (len(norm_q), overlap_ratio)
+                    if best_exact is None or score > best_exact[0]:
+                        best_exact = (score, {"question": q_main, "matched": q, "answer": answer})
+
+            # 2. 模糊相似度（支持口语差异或个别识别错字）
+            seq_ratio = difflib.SequenceMatcher(None, norm_input, norm_q).ratio()
+            set_in = set(norm_input)
+            set_q = set(norm_q)
+            char_ratio = len(set_in & set_q) / max(1, len(set_in | set_q))
+            combined = 0.65 * seq_ratio + 0.35 * char_ratio
+            if combined >= 0.62:
+                if best_fuzzy is None or combined > best_fuzzy[0]:
+                    best_fuzzy = (combined, {"question": q_main, "matched": q, "answer": answer})
+
+    if best_exact is not None:
+        return best_exact[1]
+    if best_fuzzy is not None:
+        return best_fuzzy[1]
+    return None
+
+
 def parse_command(raw_text: str, config: Dict) -> ParsedCommand:
     """将识别到的文本解析为可执行指令"""
     text = re.sub(r"[，。！？、,.!?\s]+", "", raw_text.strip())
@@ -215,6 +279,15 @@ def parse_command(raw_text: str, config: Dict) -> ParsedCommand:
             sort_mode=sort_mode,
             keyword=kw,
             raw_text=raw_text,
+        )
+
+    # 5. 未命中播放/控制类指令 -> 尝试匹配自定义问答对（支持相似问）
+    qa_hit = _match_qa_pair(text, config)
+    if qa_hit is not None:
+        return ParsedCommand(
+            action="qa_reply",
+            raw_text=raw_text,
+            extra=qa_hit,
         )
 
     return ParsedCommand(action="unknown", raw_text=raw_text)

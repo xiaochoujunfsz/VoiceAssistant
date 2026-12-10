@@ -17,9 +17,24 @@ MODELS_DIR = BASE_DIR / "models"
 
 
 def get_user_desktop() -> Path:
-    """获取当前 Windows 用户的桌面路径"""
-    desktop = Path.home() / "Desktop"
-    return desktop if desktop.exists() else Path.home()
+    """获取当前 Windows 用户的真实桌面路径（兼容 OneDrive 桌面与自定义 D 盘桌面）"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        CSIDL_DESKTOPDIRECTORY = 0x0010
+        buf = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, CSIDL_DESKTOPDIRECTORY, None, 0, buf) == 0:
+            p = Path(buf.value)
+            if p.exists():
+                return p
+    except Exception:
+        pass
+
+    for candidate in (Path.home() / "Desktop", Path.home() / "OneDrive" / "Desktop"):
+        if candidate.exists():
+            return candidate
+    return BASE_DIR
 
 
 DEFAULT_CONFIG: Dict = {
@@ -29,8 +44,24 @@ DEFAULT_CONFIG: Dict = {
     "listen_timeout_sec": 6.0,
     "max_command_sec": 10.0,
     "silence_duration_sec": 0.9,
-    "tts_enabled": False,
+    "tts_enabled": True,
     "beep_enabled": True,
+    "wake_reply": "我在",
+    "auto_fullscreen": True,
+    "fullscreen_delay_sec": 1.3,
+    "fallback_reply": "抱歉，我暂时没有对应的操作，您可以说“帮我播放医药视频”或“打开医药文件夹”。",
+    "qa_pairs": [
+        {
+            "question": "你是谁",
+            "similar_questions": ["你叫什么名字", "介绍一下你自己", "你是哪个助手"],
+            "answer": "你好，我是离线语音助手小智，可以帮你播放各行业视频，也可以回答你的问题。",
+        },
+        {
+            "question": "你能做什么",
+            "similar_questions": ["你有什么功能", "怎么用你", "你会干什么"],
+            "answer": "你可以让我播放不同行业的视频，或者控制播放器的暂停、全屏、音量和切换下一个视频，也可以直接向我提问。",
+        },
+    ],
     "video_player_path": "",
     "video_root_dir": str(Path.home() / "Desktop"),
     "industries": [],
@@ -79,9 +110,15 @@ class ConfigManager:
         merged = json.loads(json.dumps(DEFAULT_CONFIG, ensure_ascii=False))
         merged.update(loaded)
 
-        # 跨电脑兼容：若视频总目录为空或不存在，自动切换为当前用户的桌面
+        # 跨电脑兼容：若视频总目录为空、不存在，或被旧版误设为整个用户主目录，自动切换为真实桌面
         root_str = str(merged.get("video_root_dir", "")).strip()
-        if not root_str or not Path(root_str).exists():
+        is_user_home = False
+        if root_str:
+            try:
+                is_user_home = Path(root_str).resolve() == Path.home().resolve()
+            except Exception:
+                pass
+        if not root_str or not Path(root_str).exists() or is_user_home:
             merged["video_root_dir"] = str(desktop)
             need_save = True
 
@@ -102,6 +139,52 @@ class ConfigManager:
     def save(self) -> None:
         with open(self.config_path, "w", encoding="utf-8") as f:
             json.dump(self.data, f, ensure_ascii=False, indent=2)
+
+    def export_to_file(self, dest_path: Path) -> None:
+        """导出完整配置（唤醒词、行业目录、问答对、兜底话术等）到指定 JSON 文件"""
+        dest = Path(dest_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with open(dest, "w", encoding="utf-8") as f:
+            json.dump(self.data, f, ensure_ascii=False, indent=2)
+
+    def import_from_file(self, src_path: Path) -> Dict:
+        """
+        从备份 JSON 文件导入配置并立即持久化：
+        - 自动与当前版本默认字段合并，兼容旧版配置迁移到新版
+        - 若原电脑的视频总目录在当前电脑不存在，自动回退到当前电脑桌面并同步更新原总目录下的行业子路径
+        """
+        with open(src_path, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+        if not isinstance(loaded, dict):
+            raise ValueError("配置文件格式无效：根节点必须是 JSON 对象")
+
+        merged = json.loads(json.dumps(DEFAULT_CONFIG, ensure_ascii=False))
+        merged.update(loaded)
+
+        # 校验关键列表字段类型，防止损坏文件覆盖
+        if not isinstance(merged.get("wake_words"), list) or not merged["wake_words"]:
+            merged["wake_words"] = ["小智助手"]
+        if not isinstance(merged.get("industries"), list):
+            merged["industries"] = []
+        if not isinstance(merged.get("qa_pairs"), list):
+            merged["qa_pairs"] = []
+
+        # 跨电脑迁移时智能修正不存在的视频总目录
+        old_root_str = str(merged.get("video_root_dir", "")).strip()
+        desktop = get_user_desktop()
+        if not old_root_str or not Path(old_root_str).exists():
+            old_root_norm = str(Path(old_root_str)).lower() if old_root_str else ""
+            merged["video_root_dir"] = str(desktop)
+            for ind in merged.get("industries", []):
+                name = str(ind.get("name", "")).strip()
+                p_str = str(ind.get("path", "")).strip()
+                p_norm = str(Path(p_str)).lower() if p_str else ""
+                if name and (not p_str or (old_root_norm and p_norm.startswith(old_root_norm)) or not Path(p_str).exists()):
+                    ind["path"] = str(desktop / name)
+
+        self.data = merged
+        self.save()
+        return self.data
 
     def get_wake_words(self) -> List[str]:
         words = self.data.get("wake_words", ["小智助手"])

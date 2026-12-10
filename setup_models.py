@@ -51,6 +51,27 @@ SINGLE_FILES = [
     },
 ]
 
+# VITS 中文真人音色离线 AI 语音合成模型（纯 VITS 结构，CPU 毫秒级极速出声，约 118MB）
+TTS_REPO = "csukuangfj/vits-zh-hf-fanchen-C"
+TTS_FILES = [
+    "vits-zh-hf-fanchen-C.onnx",
+    "lexicon.txt",
+    "tokens.txt",
+    "date.fst",
+    "number.fst",
+    "phone.fst",
+    "new_heteronym.fst",
+]
+for _rel in TTS_FILES:
+    SINGLE_FILES.append({
+        "name": f"AI语音合成模型 ({_rel})",
+        "dest": MODELS_DIR / "tts" / _rel,
+        "urls": [
+            f"https://hf-mirror.com/{TTS_REPO}/resolve/main/{_rel}",
+            f"https://huggingface.co/{TTS_REPO}/resolve/main/{_rel}",
+        ],
+    })
+
 
 def download_file(urls: list, dest_path: Path) -> bool:
     """按顺序尝试下载文件并显示进度"""
@@ -128,7 +149,7 @@ def ensure_models() -> bool:
 
     for item in SINGLE_FILES:
         dest: Path = item["dest"]
-        if dest.exists() and dest.stat().st_size > 1024:
+        if dest.exists() and dest.stat().st_size > 0:
             print(f"[已就绪] {item['name']}")
             continue
         print(f"\n[开始部署] {item['name']}")
