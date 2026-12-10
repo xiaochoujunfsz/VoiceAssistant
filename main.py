@@ -26,7 +26,11 @@ def main() -> None:
 
     tts_engine = OfflineTtsEngine(on_speaking_change=handle_speaking_change)
     wake_reply = str(cfg_mgr.data.get("wake_reply", "我在")).strip()
-    tts_engine.start(warmup_phrases=[wake_reply] if wake_reply else ["我在"])
+    warmups = [wake_reply] if wake_reply else ["我在"]
+    fallback_reply = str(config.get("fallback_reply", "")).strip()
+    if fallback_reply:
+        warmups.append(fallback_reply)
+    tts_engine.start(warmup_phrases=warmups)
 
     controller = SystemController(
         config_getter=lambda: cfg_mgr.data,

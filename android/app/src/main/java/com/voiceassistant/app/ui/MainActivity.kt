@@ -2,6 +2,7 @@ package com.voiceassistant.app.ui
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.media.AudioManager
@@ -22,17 +23,23 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.VideoView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.voiceassistant.app.R
 import com.voiceassistant.app.core.CommandParser
 import com.voiceassistant.app.core.OfflineTtsEngine
 import com.voiceassistant.app.core.OfflineVoiceEngine
+import com.voiceassistant.app.core.VideoItem
 import com.voiceassistant.app.core.VideoScanner
 import com.voiceassistant.app.model.ConfigRepository
 import com.voiceassistant.app.model.QaPair
@@ -50,6 +57,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var exoPlayer: ExoPlayer
 
     private lateinit var playerView: PlayerView
+    private lateinit var fallbackVideoView: VideoView
+    private var usingFallbackVideoView: Boolean = false
     private lateinit var standbyView: View
     private lateinit var subtitleContainer: LinearLayout
     private lateinit var tvSubtitleMain: TextView
@@ -75,7 +84,8 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var hideSubtitleRunnable: Runnable? = null
 
-    private var currentPlaylist: List<File> = emptyList()
+    private var currentPlaylist: List<VideoItem> = emptyList()
+    private var currentVideoItem: VideoItem? = null
     private var currentIndex: Int = -1
     private var currentIndustry: String = ""
 
@@ -137,6 +147,7 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         voiceEngine?.stop()
         ttsEngine.stop()
+        fallbackVideoView.stopPlayback()
         exoPlayer.release()
     }
 
@@ -160,6 +171,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindViews() {
         playerView = findViewById(R.id.playerView)
+        fallbackVideoView = findViewById(R.id.fallbackVideoView)
         standbyView = findViewById(R.id.standbyView)
         subtitleContainer = findViewById(R.id.subtitleContainer)
         tvSubtitleMain = findViewById(R.id.tvSubtitleMain)
@@ -294,15 +306,49 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun initPlayer() {
-        exoPlayer = ExoPlayer.Builder(this).build()
+        // 开启解码器自动回退：硬解失败时自动切系统软解，提升高码率/特殊编码视频兼容性
+        val renderersFactory = DefaultRenderersFactory(this)
+            .setEnableDecoderFallback(true)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+        exoPlayer = ExoPlayer.Builder(this, renderersFactory).build()
+        exoPlayer.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                val item = currentVideoItem ?: return
+                val reason = error.errorCodeName
+                runOnUiThread {
+                    tvConsoleFeedback.text = "ExoPlayer不支持($reason)，已切到内置兼容播放器：${item.name}"
+                    playWithFallbackVideoView(item)
+                }
+            }
+        })
         playerView.player = exoPlayer
+
+        fallbackVideoView.setOnPreparedListener { mp ->
+            mp.isLooping = false
+            fallbackVideoView.start()
+        }
+        fallbackVideoView.setOnErrorListener { _, what, extra ->
+            val name = currentVideoItem?.name ?: ""
+            tvConsoleFeedback.text = "视频编码暂不支持($what/$extra)：$name（建议转为标准 MP4/H.264）"
+            showSubtitle(
+                mainText = "该视频编码不支持：$name",
+                mainColor = "#F87171",
+                hintText = "错误码 $what/$extra · 建议用标准 H.264 MP4，或可接入全格式软解内核",
+                autoHideMs = 6000L
+            )
+            true
+        }
     }
 
     private fun initTts() {
         ttsEngine = OfflineTtsEngine(this) { isSpeaking ->
             voiceEngine?.setMuted(isSpeaking)
         }
-        ttsEngine.start(repo.config.wakeReply.ifBlank { "我在" })
+        val warmups = mutableListOf(repo.config.wakeReply.ifBlank { "我在" })
+        if (repo.config.fallbackReply.isNotBlank()) {
+            warmups.add(repo.config.fallbackReply)
+        }
+        ttsEngine.start(warmups)
     }
 
     private fun requestNeededPermissions() {
@@ -419,7 +465,7 @@ class MainActivity : AppCompatActivity() {
         val cfg = repo.config
         when (cmd.action) {
             "play_video" -> {
-                var videos = emptyList<File>()
+                var videos = emptyList<VideoItem>()
                 val label = cmd.industryName.ifBlank { cmd.keyword.ifBlank { "视频" } }
                 if (cmd.industryName.isNotBlank()) {
                     val dir = File(cmd.targetDir)
@@ -430,12 +476,15 @@ class MainActivity : AppCompatActivity() {
                         val kws = mutableListOf(cmd.industryName)
                         cfg.industries.firstOrNull { it.name.equals(cmd.industryName, ignoreCase = true) }
                             ?.aliases?.let { kws.addAll(it) }
-                        videos = VideoScanner.searchByKeywords(cfg, kws)
+                        videos = VideoScanner.searchByKeywords(this, cfg, kws)
                     }
                 } else if (cmd.keyword.isNotBlank()) {
-                    videos = VideoScanner.searchByKeywords(cfg, listOf(cmd.keyword))
+                    videos = VideoScanner.searchByKeywords(this, cfg, listOf(cmd.keyword))
                 } else {
                     videos = VideoScanner.scanDir(File(cmd.targetDir))
+                    if (videos.isEmpty()) {
+                        videos = VideoScanner.scanAllVideos(this, cfg)
+                    }
                 }
 
                 if (videos.isEmpty()) {
@@ -445,7 +494,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val sorted = if (cmd.sortMode == "latest") {
-                    videos.sortedByDescending { it.lastModified() }
+                    videos.sortedByDescending { it.lastModified }
                 } else videos
 
                 currentPlaylist = sorted
@@ -481,7 +530,11 @@ class MainActivity : AppCompatActivity() {
 
             "play_pause" -> {
                 runOnUiThread {
-                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                    if (usingFallbackVideoView) {
+                        if (fallbackVideoView.isPlaying) fallbackVideoView.pause() else fallbackVideoView.start()
+                    } else {
+                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                    }
                 }
                 return true to "已执行：暂停 / 继续播放"
             }
@@ -496,12 +549,24 @@ class MainActivity : AppCompatActivity() {
             }
 
             "forward" -> {
-                runOnUiThread { exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L) }
+                runOnUiThread {
+                    if (usingFallbackVideoView) {
+                        fallbackVideoView.seekTo(fallbackVideoView.currentPosition + 10_000)
+                    } else {
+                        exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L)
+                    }
+                }
                 return true to "已执行：快进 10 秒"
             }
 
             "backward" -> {
-                runOnUiThread { exoPlayer.seekTo(maxOf(0L, exoPlayer.currentPosition - 10_000L)) }
+                runOnUiThread {
+                    if (usingFallbackVideoView) {
+                        fallbackVideoView.seekTo(maxOf(0, fallbackVideoView.currentPosition - 10_000))
+                    } else {
+                        exoPlayer.seekTo(maxOf(0L, exoPlayer.currentPosition - 10_000L))
+                    }
+                }
                 return true to "已执行：快退 10 秒"
             }
 
@@ -523,7 +588,10 @@ class MainActivity : AppCompatActivity() {
             "close_video" -> {
                 runOnUiThread {
                     exoPlayer.stop()
+                    fallbackVideoView.stopPlayback()
+                    usingFallbackVideoView = false
                     playerView.visibility = View.GONE
+                    fallbackVideoView.visibility = View.GONE
                     standbyView.visibility = View.VISIBLE
                 }
                 speakIfEnabled("已关闭视频")
@@ -544,20 +612,39 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * 先停止上一个视频，再全屏无缝播放新视频（展厅大屏核心体验）
+     * 先停止上一个视频，再全屏无缝播放新视频（展厅大屏核心体验，全程留在 APP 内保持语音控制）
      */
-    private fun playVideoFullscreen(file: File) {
+    private fun playVideoFullscreen(item: VideoItem) {
+        currentVideoItem = item
         runOnUiThread {
             consoleOverlay.visibility = View.GONE
             enterImmersiveFullscreen()
+            fallbackVideoView.stopPlayback()
+            fallbackVideoView.visibility = View.GONE
+            usingFallbackVideoView = false
+
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
-            exoPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+            exoPlayer.setMediaItem(MediaItem.fromUri(item.uri))
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
             standbyView.visibility = View.GONE
             playerView.visibility = View.VISIBLE
         }
+    }
+
+    /**
+     * APP 内部兜底播放器（系统原生 MediaPlayer）：绝不跳转外部应用，全程继续支持语音唤醒、暂停、快进与切视频
+     */
+    private fun playWithFallbackVideoView(item: VideoItem) {
+        usingFallbackVideoView = true
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+        playerView.visibility = View.GONE
+        standbyView.visibility = View.GONE
+        fallbackVideoView.visibility = View.VISIBLE
+        fallbackVideoView.setVideoURI(item.uri)
+        fallbackVideoView.start()
     }
 
     private fun adjustVolume(direction: Int) {

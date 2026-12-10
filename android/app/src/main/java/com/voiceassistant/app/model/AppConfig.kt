@@ -25,7 +25,7 @@ data class AppConfig(
     var kwsScore: Float = 1.5f,
     var listenTimeoutSec: Float = 6.0f,
     var maxCommandSec: Float = 10.0f,
-    var silenceDurationSec: Float = 0.9f,
+    var silenceDurationSec: Float = 0.6f,
     var ttsEnabled: Boolean = true,
     var beepEnabled: Boolean = true,
     var autoFullscreen: Boolean = true,
@@ -122,7 +122,7 @@ data class AppConfig(
             if (obj.has("kws_score")) cfg.kwsScore = obj.optDouble("kws_score", 1.5).toFloat()
             if (obj.has("listen_timeout_sec")) cfg.listenTimeoutSec = obj.optDouble("listen_timeout_sec", 6.0).toFloat()
             if (obj.has("max_command_sec")) cfg.maxCommandSec = obj.optDouble("max_command_sec", 10.0).toFloat()
-            if (obj.has("silence_duration_sec")) cfg.silenceDurationSec = obj.optDouble("silence_duration_sec", 0.9).toFloat()
+            if (obj.has("silence_duration_sec")) cfg.silenceDurationSec = obj.optDouble("silence_duration_sec", 0.6).toFloat()
             if (obj.has("tts_enabled")) cfg.ttsEnabled = obj.optBoolean("tts_enabled", true)
             if (obj.has("beep_enabled")) cfg.beepEnabled = obj.optBoolean("beep_enabled", true)
             if (obj.has("auto_fullscreen")) cfg.autoFullscreen = obj.optBoolean("auto_fullscreen", true)

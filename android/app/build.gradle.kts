@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.voiceassistant.app"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.voiceassistant.app"

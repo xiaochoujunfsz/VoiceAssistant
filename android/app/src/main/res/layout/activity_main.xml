@@ -14,6 +14,14 @@
         app:resize_mode="fit"
         app:use_controller="false" />
 
+    <!-- 1b. APP 内置兜底播放器（使用系统原生 MediaPlayer，绝不跳出 APP，全程保持语音控制） -->
+    <VideoView
+        android:id="@+id/fallbackVideoView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_gravity="center"
+        android:visibility="gone" />
+
     <!-- 待机背景提示（无视频播放时显示，极简不抢眼） -->
     <LinearLayout
         android:id="@+id/standbyView"

@@ -62,7 +62,7 @@ def build() -> None:
         "kws_score": 1.5,
         "listen_timeout_sec": 6.0,
         "max_command_sec": 10.0,
-        "silence_duration_sec": 0.9,
+        "silence_duration_sec": 0.6,
         "tts_enabled": True,
         "beep_enabled": True,
         "wake_reply": "我在",

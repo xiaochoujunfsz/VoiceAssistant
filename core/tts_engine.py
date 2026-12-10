@@ -1,10 +1,11 @@
-"""离线 AI 真人音色语音合成引擎（基于 sherpa-onnx MeloTTS 中英文女声）"""
+"""离线 AI 真人音色语音合成引擎（基于 sherpa-onnx VITS + 流式分段边合边播）"""
 
+from collections import OrderedDict
 import queue
+import re
 import threading
 import time
-from pathlib import Path
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 import sherpa_onnx
@@ -13,8 +14,34 @@ import sounddevice as sd
 from core.config_manager import MODELS_DIR
 
 
+def _split_sentences(text: str) -> List[str]:
+    """按中文/英文标点切分短句，首小句快速出声"""
+    if len(text) <= 14:
+        return [text]
+    raw_parts = [p.strip() for p in re.findall(r"[^，。！？；,;!?\n]+[，。！？；,;!?\n]?", text) if p.strip()]
+    if len(raw_parts) <= 1:
+        return [text]
+
+    merged: List[str] = []
+    buf = ""
+    for part in raw_parts:
+        if buf and len(buf) + len(part) > 18:
+            merged.append(buf)
+            buf = ""
+        buf += part
+        if len(buf) >= 8:
+            merged.append(buf)
+            buf = ""
+    if buf:
+        if merged and len(buf) <= 3:
+            merged[-1] += buf
+        else:
+            merged.append(buf)
+    return merged or [text]
+
+
 class OfflineTtsEngine:
-    """完全离线的 AI 语音回复引擎，支持防自听回声与短语缓存"""
+    """完全离线的 AI 语音回复引擎，支持流式分段边合边播、LRU 缓存与防回声静音"""
 
     def __init__(
         self,
@@ -24,9 +51,11 @@ class OfflineTtsEngine:
         self.tts: Optional[sherpa_onnx.OfflineTts] = None
         self._ready = threading.Event()
         self._stop_event = threading.Event()
-        self._queue: "queue.Queue[str]" = queue.Queue()
-        self._cache: Dict[str, Tuple[np.ndarray, int]] = {}
+        self._queue: "queue.Queue[Tuple[int, str]]" = queue.Queue()
+        self._cache: "OrderedDict[str, Tuple[np.ndarray, int]]" = OrderedDict()
+        self._cache_lock = threading.Lock()
         self._play_lock = threading.Lock()
+        self._gen = 0
         self._worker_thread: Optional[threading.Thread] = None
 
     def start(self, warmup_phrases: Optional[list] = None) -> None:
@@ -42,11 +71,12 @@ class OfflineTtsEngine:
     def stop(self) -> None:
         """停止播报并退出线程"""
         self._stop_event.set()
+        self._gen += 1
         try:
             sd.stop()
         except Exception:
             pass
-        self._queue.put("")
+        self._queue.put((0, ""))
 
     def _init_model(self) -> None:
         tts_dir = MODELS_DIR / "tts"
@@ -81,23 +111,39 @@ class OfflineTtsEngine:
         if tts_config.validate():
             self.tts = sherpa_onnx.OfflineTts(tts_config)
 
+    def _get_cache(self, key: str) -> Optional[Tuple[np.ndarray, int]]:
+        with self._cache_lock:
+            val = self._cache.get(key)
+            if val is not None:
+                self._cache.move_to_end(key)
+            return val
+
+    def _put_cache(self, key: str, val: Tuple[np.ndarray, int]) -> None:
+        if len(key) > 120:
+            return
+        with self._cache_lock:
+            self._cache[key] = val
+            self._cache.move_to_end(key)
+            while len(self._cache) > 64:
+                self._cache.popitem(last=False)
+
     def _synthesize(self, text: str) -> Optional[Tuple[np.ndarray, int]]:
-        """合成文本为音频数组（短语自动缓存）"""
+        """合成单段文本为音频数组（自动 LRU 缓存）"""
         clean = text.strip()
         if not clean or self.tts is None:
             return None
-        if clean in self._cache:
-            return self._cache[clean]
+        cached = self._get_cache(clean)
+        if cached is not None:
+            return cached
 
         audio = self.tts.generate(clean, sid=0, speed=1.18)
         samples = np.array(audio.samples, dtype=np.float32)
         if len(samples) == 0:
             return None
 
-        # 缓存常用短语（<= 12字），下次零延迟秒播
-        if len(clean) <= 12 and len(self._cache) < 32:
-            self._cache[clean] = (samples, audio.sample_rate)
-        return samples, audio.sample_rate
+        res = (samples, audio.sample_rate)
+        self._put_cache(clean, res)
+        return res
 
     def speak(self, text: str, interrupt: bool = True) -> None:
         """异步播报离线 AI 语音"""
@@ -105,7 +151,7 @@ class OfflineTtsEngine:
         if not clean:
             return
         if interrupt:
-            # 清空待播队列并打断当前正在播的语音
+            self._gen += 1
             while not self._queue.empty():
                 try:
                     self._queue.get_nowait()
@@ -115,7 +161,7 @@ class OfflineTtsEngine:
                 sd.stop()
             except Exception:
                 pass
-        self._queue.put(clean)
+        self._queue.put((self._gen, clean))
 
     def _notify_speaking(self, speaking: bool) -> None:
         if self.on_speaking_change:
@@ -136,6 +182,51 @@ class OfflineTtsEngine:
         except Exception:
             pass
 
+    def _play_streaming(self, text: str, gen: int) -> None:
+        """长句流式边合成边播，播完自动合并缓存整句"""
+        cached_whole = self._get_cache(text)
+        if cached_whole is not None:
+            sd.play(cached_whole[0], samplerate=cached_whole[1], blocking=True)
+            return
+
+        segments = _split_sentences(text)
+        if len(segments) == 1:
+            res = self._synthesize(segments[0])
+            if res is not None and gen == self._gen:
+                sd.play(res[0], samplerate=res[1], blocking=True)
+            return
+
+        chunk_q: "queue.Queue[Optional[Tuple[np.ndarray, int]]]" = queue.Queue()
+        all_chunks: List[np.ndarray] = []
+        sample_rate_holder = [0]
+
+        def _producer():
+            try:
+                for seg in segments:
+                    if self._stop_event.is_set() or gen != self._gen:
+                        break
+                    res = self._synthesize(seg)
+                    if res is not None and not self._stop_event.is_set() and gen == self._gen:
+                        sample_rate_holder[0] = res[1]
+                        all_chunks.append(res[0])
+                        chunk_q.put(res)
+            finally:
+                chunk_q.put(None)
+
+        t = threading.Thread(target=_producer, daemon=True)
+        t.start()
+
+        while not self._stop_event.is_set() and gen == self._gen:
+            item = chunk_q.get()
+            if item is None:
+                break
+            sd.play(item[0], samplerate=item[1], blocking=True)
+
+        t.join(timeout=1.0)
+        if gen == self._gen and sample_rate_holder[0] > 0 and len(all_chunks) == len(segments):
+            combined = np.concatenate(all_chunks)
+            self._put_cache(text, (combined, sample_rate_holder[0]))
+
     def _run_worker(self, warmup_phrases: list) -> None:
         try:
             self._init_model()
@@ -150,26 +241,22 @@ class OfflineTtsEngine:
 
         while not self._stop_event.is_set():
             try:
-                text = self._queue.get(timeout=0.2)
+                gen, text = self._queue.get(timeout=0.2)
             except queue.Empty:
                 continue
 
-            if self._stop_event.is_set() or not text:
+            if self._stop_event.is_set() or not text or gen != self._gen:
                 continue
 
             with self._play_lock:
                 self._notify_speaking(True)
                 try:
                     if self.tts is not None:
-                        res = self._synthesize(text)
-                        if res is not None:
-                            samples, sr = res
-                            sd.play(samples, samplerate=sr, blocking=True)
+                        self._play_streaming(text, gen)
                     else:
                         self._fallback_pyttsx3(text)
                 except Exception:
                     pass
                 finally:
-                    # 播报结束后短暂缓冲，防止尾音回声被麦克风录进去
-                    time.sleep(0.25)
+                    time.sleep(0.22)
                     self._notify_speaking(False)

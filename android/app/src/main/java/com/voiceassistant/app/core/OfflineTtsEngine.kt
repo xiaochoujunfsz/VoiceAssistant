@@ -10,30 +10,43 @@ import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * 安卓纯离线 AI 真人音色语音合成引擎（VITS + AudioTrack）
- * - 支持短语缓存（“我在”零延迟秒回）
- * - 播报期间通过回调通知语音引擎静音麦克风，防止回声自听
+ * 安卓纯离线 AI 真人音色语音合成引擎（VITS + 流式分段边合边播）
+ * - 长句按标点切分，首小句合成完立刻出声（~0.35s），同时后台并行合成后续片段
+ * - 问答对与兜底话术（<=120字）自动 LRU 缓存，再次命中 0 延迟秒回
+ * - 播报期间通知语音引擎静音麦克风，防止回声自听
  */
 class OfflineTtsEngine(
     private val context: Context,
     private val onSpeakingChange: (Boolean) -> Unit
 ) {
     private var tts: OfflineTts? = null
-    private val queue = LinkedBlockingQueue<String>()
+    private val queue = LinkedBlockingQueue<Pair<Long, String>>()
     private val running = AtomicBoolean(false)
-    private val cache = LinkedHashMap<String, Pair<FloatArray, Int>>()
+    private val speakGen = AtomicLong(0L)
+
+    // LRU 音频缓存（最多 64 条，支持问答对和兜底话术秒播）
+    private val cache = object : LinkedHashMap<String, Pair<FloatArray, Int>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<FloatArray, Int>>?): Boolean {
+            return size > 64
+        }
+    }
+
     @Volatile
     private var currentTrack: AudioTrack? = null
     private var workerThread: Thread? = null
 
-    fun start(warmupPhrase: String = "我在") {
+    fun start(warmupPhrases: List<String> = listOf("我在")) {
         if (running.getAndSet(true)) return
         workerThread = Thread({
             initModel()
-            if (warmupPhrase.isNotBlank()) {
-                synthesize(warmupPhrase)
+            for (phrase in warmupPhrases) {
+                if (!running.get()) break
+                if (phrase.isNotBlank()) {
+                    synthesizeWhole(phrase.trim())
+                }
             }
             loop()
         }, "OfflineTtsThread").apply {
@@ -44,9 +57,10 @@ class OfflineTtsEngine(
 
     fun stop() {
         running.set(false)
+        speakGen.incrementAndGet()
         stopCurrentAudio()
         queue.clear()
-        queue.offer("")
+        queue.offer(0L to "")
         tts?.release()
         tts = null
     }
@@ -54,11 +68,14 @@ class OfflineTtsEngine(
     fun speak(text: String, interrupt: Boolean = true) {
         val clean = text.trim()
         if (clean.isEmpty()) return
-        if (interrupt) {
+        val gen = if (interrupt) {
             queue.clear()
             stopCurrentAudio()
+            speakGen.incrementAndGet()
+        } else {
+            speakGen.get()
         }
-        queue.offer(clean)
+        queue.offer(gen to clean)
     }
 
     private fun stopCurrentAudio() {
@@ -99,47 +116,136 @@ class OfflineTtsEngine(
         }
     }
 
-    private fun synthesize(text: String): Pair<FloatArray, Int>? {
-        val engine = tts ?: return null
-        val clean = text.trim()
-        if (clean.isEmpty()) return null
-        synchronized(cache) {
-            cache[clean]?.let { return it }
+    private fun getCached(key: String): Pair<FloatArray, Int>? = synchronized(cache) { cache[key] }
+
+    private fun putCache(key: String, value: Pair<FloatArray, Int>) {
+        if (key.length <= 120) {
+            synchronized(cache) { cache[key] = value }
         }
+    }
+
+    private fun synthesizeSegment(seg: String): Pair<FloatArray, Int>? {
+        val engine = tts ?: return null
+        val clean = seg.trim()
+        if (clean.isEmpty()) return null
+        getCached(clean)?.let { return it }
         return try {
-            val audio = engine.generate(text = clean, sid = 0, speed = 1.15f)
+            val audio = engine.generate(text = clean, sid = 0, speed = 1.18f)
             if (audio.samples.isEmpty()) return null
             val pair = audio.samples to audio.sampleRate
-            if (clean.length <= 12) {
-                synchronized(cache) {
-                    if (cache.size < 24) cache[clean] = pair
-                }
-            }
+            putCache(clean, pair)
             pair
         } catch (_: Exception) {
             null
         }
     }
 
+    private fun synthesizeWhole(text: String): Pair<FloatArray, Int>? {
+        getCached(text)?.let { return it }
+        return synthesizeSegment(text)
+    }
+
+    /**
+     * 按中文/英文标点切分短句，合并过短片段，兼顾首字速度与语调自然
+     */
+    private fun splitSentences(text: String): List<String> {
+        if (text.length <= 14) return listOf(text)
+        val rawParts = Regex("[^，。！？；,;!?\n]+[，。！？；,;!?\n]?").findAll(text)
+            .map { it.value.trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+        if (rawParts.size <= 1) return listOf(text)
+
+        val merged = mutableListOf<String>()
+        val buf = StringBuilder()
+        for (part in rawParts) {
+            if (buf.isNotEmpty() && buf.length + part.length > 18) {
+                merged.add(buf.toString())
+                buf.clear()
+            }
+            buf.append(part)
+            if (buf.length >= 8) {
+                merged.add(buf.toString())
+                buf.clear()
+            }
+        }
+        if (buf.isNotEmpty()) {
+            if (merged.isNotEmpty() && buf.length <= 3) {
+                merged[merged.lastIndex] = merged.last() + buf.toString()
+            } else {
+                merged.add(buf.toString())
+            }
+        }
+        return if (merged.isEmpty()) listOf(text) else merged
+    }
+
     private fun loop() {
         while (running.get()) {
-            val text = try {
+            val (gen, text) = try {
                 queue.take()
             } catch (_: InterruptedException) {
                 break
             }
-            if (!running.get() || text.isEmpty()) continue
+            if (!running.get() || text.isEmpty() || gen != speakGen.get()) continue
 
             onSpeakingChange(true)
             try {
-                val res = synthesize(text)
-                if (res != null) {
-                    playFloatPcm(res.first, res.second)
+                // 1. 若整句已命中缓存，直接 0 延迟播报
+                val cachedWhole = getCached(text)
+                if (cachedWhole != null) {
+                    playStreamChunks(listOf(cachedWhole), gen)
+                } else {
+                    val segments = splitSentences(text)
+                    if (segments.size == 1) {
+                        val res = synthesizeSegment(segments[0])
+                        if (res != null && gen == speakGen.get()) {
+                            playStreamChunks(listOf(res), gen)
+                        }
+                    } else {
+                        // 2. 多段流式并行：后台线程逐段合成，当前线程边收边播
+                        val chunkQueue = LinkedBlockingQueue<Pair<FloatArray, Int>>()
+                        val sentinel = FloatArray(0) to 0
+                        val allSamples = ArrayList<FloatArray>(segments.size)
+                        var sampleRate = 0
+
+                        val synthThread = Thread({
+                            try {
+                                for (seg in segments) {
+                                    if (!running.get() || gen != speakGen.get()) break
+                                    val res = synthesizeSegment(seg)
+                                    if (res != null && running.get() && gen == speakGen.get()) {
+                                        sampleRate = res.second
+                                        allSamples.add(res.first)
+                                        chunkQueue.offer(res)
+                                    }
+                                }
+                            } finally {
+                                chunkQueue.offer(sentinel)
+                            }
+                        }, "TtsSynthProducer")
+                        synthThread.isDaemon = true
+                        synthThread.start()
+
+                        playFromChunkQueue(chunkQueue, sentinel, gen)
+                        synthThread.join(1000)
+
+                        // 播完后顺便合并缓存整句，下次 0ms 秒回
+                        if (gen == speakGen.get() && sampleRate > 0 && allSamples.size == segments.size) {
+                            val totalLen = allSamples.sumOf { it.size }
+                            val combined = FloatArray(totalLen)
+                            var offset = 0
+                            for (arr in allSamples) {
+                                System.arraycopy(arr, 0, combined, offset, arr.size)
+                                offset += arr.size
+                            }
+                            putCache(text, combined to sampleRate)
+                        }
+                    }
                 }
             } catch (_: Exception) {
             } finally {
                 try {
-                    Thread.sleep(250)
+                    Thread.sleep(220)
                 } catch (_: InterruptedException) {
                 }
                 onSpeakingChange(false)
@@ -147,14 +253,13 @@ class OfflineTtsEngine(
         }
     }
 
-    private fun playFloatPcm(samples: FloatArray, sampleRate: Int) {
+    private fun createStreamTrack(sampleRate: Int): AudioTrack {
         val minBuf = AudioTrack.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_FLOAT
         )
-        val bufBytes = maxOf(minBuf, samples.size * 4)
-        val track = AudioTrack.Builder()
+        return AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -168,27 +273,73 @@ class OfflineTtsEngine(
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
-            .setBufferSizeInBytes(bufBytes)
-            .setTransferMode(AudioTrack.MODE_STATIC)
+            .setBufferSizeInBytes(maxOf(minBuf * 2, sampleRate))
+            .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
+    }
 
+    private fun playStreamChunks(chunks: List<Pair<FloatArray, Int>>, gen: Long) {
+        if (chunks.isEmpty()) return
+        val sr = chunks[0].second
+        val track = createStreamTrack(sr)
         currentTrack = track
         try {
-            track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
             track.play()
-            val durationMs = (samples.size * 1000L) / maxOf(1, sampleRate)
-            var waited = 0L
-            while (waited < durationMs + 120L && running.get() && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                Thread.sleep(40)
-                waited += 40
+            for ((samples, _) in chunks) {
+                if (!running.get() || gen != speakGen.get()) break
+                writeSamplesBlocking(track, samples, gen)
+            }
+            if (running.get() && gen == speakGen.get()) {
+                // 等待缓冲区尾部播放完毕
+                Thread.sleep(150)
             }
         } finally {
-            try {
-                track.stop()
-                track.release()
-            } catch (_: Exception) {
-            }
-            if (currentTrack == track) currentTrack = null
+            releaseTrack(track)
         }
+    }
+
+    private fun playFromChunkQueue(
+        chunkQueue: LinkedBlockingQueue<Pair<FloatArray, Int>>,
+        sentinel: Pair<FloatArray, Int>,
+        gen: Long
+    ) {
+        var track: AudioTrack? = null
+        try {
+            while (running.get() && gen == speakGen.get()) {
+                val item = chunkQueue.take()
+                if (item === sentinel || item.first.isEmpty()) break
+                if (track == null) {
+                    track = createStreamTrack(item.second)
+                    currentTrack = track
+                    track.play()
+                }
+                writeSamplesBlocking(track, item.first, gen)
+            }
+            if (track != null && running.get() && gen == speakGen.get()) {
+                Thread.sleep(150)
+            }
+        } finally {
+            if (track != null) releaseTrack(track)
+        }
+    }
+
+    private fun writeSamplesBlocking(track: AudioTrack, samples: FloatArray, gen: Long) {
+        val chunkSize = 4096
+        var offset = 0
+        while (offset < samples.size && running.get() && gen == speakGen.get()) {
+            val count = minOf(chunkSize, samples.size - offset)
+            val written = track.write(samples, offset, count, AudioTrack.WRITE_BLOCKING)
+            if (written <= 0) break
+            offset += written
+        }
+    }
+
+    private fun releaseTrack(track: AudioTrack) {
+        try {
+            track.stop()
+            track.release()
+        } catch (_: Exception) {
+        }
+        if (currentTrack == track) currentTrack = null
     }
 }
