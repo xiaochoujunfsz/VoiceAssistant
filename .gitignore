@@ -1,0 +1,13 @@
+# 虚拟环境与 Python 缓存
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# 离线大模型与打包产物（大文件请在 Releases 中下载或运行 setup_models.py 获取）
+models/
+dist/
+build/
+release/
+demo_videos/
+*.spec

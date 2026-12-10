@@ -1,0 +1,45 @@
+{
+  "wake_words": [
+    "小智助手"
+  ],
+  "kws_threshold": 0.25,
+  "kws_score": 1.5,
+  "listen_timeout_sec": 6.0,
+  "max_command_sec": 10.0,
+  "silence_duration_sec": 0.9,
+  "tts_enabled": false,
+  "beep_enabled": true,
+  "video_player_path": "",
+  "video_root_dir": "C:\\Users\\Administrator\\Desktop",
+  "industries": [
+    {
+      "name": "医药",
+      "aliases": ["医疗", "制药", "药品", "医院", "健康"],
+      "path": "C:\\Users\\Administrator\\Desktop\\医药"
+    },
+    {
+      "name": "金融",
+      "aliases": ["银行", "证券", "保险", "理财"],
+      "path": "C:\\Users\\Administrator\\Desktop\\金融"
+    },
+    {
+      "name": "科技",
+      "aliases": ["人工智能", "AI", "互联网", "软件"],
+      "path": "C:\\Users\\Administrator\\Desktop\\科技"
+    }
+  ],
+  "hotkeys": {
+    "play_pause": "space",
+    "fullscreen": "f",
+    "exit_fullscreen": "esc",
+    "forward": "right",
+    "backward": "left",
+    "volume_up": "volumeup",
+    "volume_down": "volumedown",
+    "mute": "volumemute"
+  },
+  "ui": {
+    "always_on_top": true,
+    "alpha": 0.92
+  }
+}
