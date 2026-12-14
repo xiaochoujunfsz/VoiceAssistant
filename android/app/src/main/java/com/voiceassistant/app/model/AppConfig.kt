@@ -2,6 +2,7 @@ package com.voiceassistant.app.model
 
 import android.content.Context
 import android.os.Environment
+import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -23,9 +24,14 @@ data class AppConfig(
     var wakeReply: String = "我在",
     var kwsThreshold: Float = 0.25f,
     var kwsScore: Float = 1.5f,
-    var listenTimeoutSec: Float = 6.0f,
-    var maxCommandSec: Float = 10.0f,
-    var silenceDurationSec: Float = 0.6f,
+    var listenTimeoutSec: Float = 4.5f,
+    var maxCommandSec: Float = 6.0f,
+    var silenceDurationSec: Float = 0.40f,
+    var followUpSec: Float = 8f,
+    var bargeThreshold: Float = 0.016f,
+    var duckPercent: Int = 25,
+    var inputDevice: String = "",
+    var outputDevice: String = "",
     var ttsEnabled: Boolean = true,
     var ttsSpeakerId: Int = 1,
     var ttsSpeed: Float = 1.15f,
@@ -46,6 +52,11 @@ data class AppConfig(
         root.put("listen_timeout_sec", listenTimeoutSec.toDouble())
         root.put("max_command_sec", maxCommandSec.toDouble())
         root.put("silence_duration_sec", silenceDurationSec.toDouble())
+        root.put("follow_up_sec", followUpSec.toDouble())
+        root.put("barge_threshold", bargeThreshold.toDouble())
+        root.put("duck_percent", duckPercent)
+        root.put("android_input_device", inputDevice)
+        root.put("android_output_device", outputDevice)
         root.put("tts_enabled", ttsEnabled)
         root.put("tts_speaker_id", ttsSpeakerId)
         root.put("tts_speed", ttsSpeed.toDouble())
@@ -124,11 +135,16 @@ data class AppConfig(
                 if (list.isNotEmpty()) cfg.wakeWords = list
             }
             if (obj.has("wake_reply")) cfg.wakeReply = obj.optString("wake_reply", cfg.wakeReply)
-            if (obj.has("kws_threshold")) cfg.kwsThreshold = obj.optDouble("kws_threshold", 0.25).toFloat()
+            cfg.kwsThreshold = obj.optDouble("kws_threshold", 0.25).toFloat().coerceIn(0.05f, 0.8f)
             if (obj.has("kws_score")) cfg.kwsScore = obj.optDouble("kws_score", 1.5).toFloat()
-            if (obj.has("listen_timeout_sec")) cfg.listenTimeoutSec = obj.optDouble("listen_timeout_sec", 6.0).toFloat()
-            if (obj.has("max_command_sec")) cfg.maxCommandSec = obj.optDouble("max_command_sec", 10.0).toFloat()
-            if (obj.has("silence_duration_sec")) cfg.silenceDurationSec = obj.optDouble("silence_duration_sec", 0.6).toFloat()
+            if (obj.has("listen_timeout_sec")) cfg.listenTimeoutSec = obj.optDouble("listen_timeout_sec", 4.5).toFloat()
+            if (obj.has("max_command_sec")) cfg.maxCommandSec = obj.optDouble("max_command_sec", 6.0).toFloat()
+            if (obj.has("silence_duration_sec")) cfg.silenceDurationSec = obj.optDouble("silence_duration_sec", 0.40).toFloat()
+            cfg.followUpSec = obj.optDouble("follow_up_sec", 8.0).toFloat().coerceIn(0f, 60f)
+            cfg.bargeThreshold = obj.optDouble("barge_threshold", 0.016).toFloat().coerceIn(0.004f, 0.08f)
+            cfg.duckPercent = obj.optInt("duck_percent", 25).coerceIn(0, 100)
+            cfg.inputDevice = obj.optString("android_input_device")
+            cfg.outputDevice = obj.optString("android_output_device")
             if (obj.has("tts_enabled")) cfg.ttsEnabled = obj.optBoolean("tts_enabled", true)
             if (obj.has("tts_speaker_id")) cfg.ttsSpeakerId = obj.optInt("tts_speaker_id", 1).coerceIn(0, 186)
             if (obj.has("tts_speed")) cfg.ttsSpeed = obj.optDouble("tts_speed", 1.15).toFloat().coerceIn(0.7f, 1.6f)
@@ -196,26 +212,33 @@ data class AppConfig(
 
 class ConfigRepository(context: Context) {
     private val configFile = File(context.filesDir, "config.json")
+    private val atomicConfigFile = AtomicFile(configFile)
+    @Volatile
     var config: AppConfig = load()
         private set
 
     fun load(): AppConfig {
-        if (!configFile.exists()) {
-            val def = AppConfig.createDefault()
-            config = def
-            save()
-            return def
-        }
         return try {
-            val text = configFile.readText(Charsets.UTF_8)
+            val text = atomicConfigFile.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() }
             AppConfig.fromJson(text).also { config = it }
         } catch (_: Exception) {
-            AppConfig.createDefault().also { config = it }
+            AppConfig.createDefault().also {
+                config = it
+                runCatching { save() }
+            }
         }
     }
 
+    @Synchronized
     fun save() {
-        configFile.writeText(config.toJson().toString(2), Charsets.UTF_8)
+        val stream = atomicConfigFile.startWrite()
+        try {
+            stream.write(config.toJson().toString(2).toByteArray(Charsets.UTF_8))
+            atomicConfigFile.finishWrite(stream)
+        } catch (error: Throwable) {
+            atomicConfigFile.failWrite(stream)
+            throw error
+        }
     }
 
     fun exportJsonString(): String = config.toJson().toString(2)

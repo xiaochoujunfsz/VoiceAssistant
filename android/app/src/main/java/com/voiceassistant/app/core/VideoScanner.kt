@@ -29,23 +29,64 @@ data class VideoItem(
  * - 支持精确文件名匹配与模糊关键词匹配，带深度与超时保护防止大屏卡顿
  */
 object VideoScanner {
+    private data class DirectoryListing(val modified: Long, val scannedAt: Long, val children: List<File>)
+    private data class VideoListing(val roots: String, val refreshedAt: Long, val files: List<VideoItem>)
+    private val directoryListings = LinkedHashMap<File, DirectoryListing>()
+    @Volatile private var lastListing: VideoListing? = null
+    @Volatile private var revision = 0L
+    val indexedCount: Int get() = lastListing?.files?.size ?: 0
+
+    fun invalidate() {
+        synchronized(directoryListings) {
+            revision++
+            lastListing = null
+            directoryListings.clear()
+        }
+    }
+
+    private fun directoryEntries(directory: File): List<File> {
+        val now = System.nanoTime()
+        val modified = directory.lastModified()
+        val cached = synchronized(directoryListings) { directoryListings[directory] }
+        // 某些外接存储设备的目录时间戳不精确，定期重新读取。
+        if (cached != null && cached.modified == modified && now - cached.scannedAt < 60_000_000_000) {
+            return cached.children
+        }
+        val version = revision
+        val listing = directory.listFiles()?.toList().orEmpty()
+        synchronized(directoryListings) {
+            if (version == revision) {
+                if (directoryListings.size >= 4096) directoryListings.remove(directoryListings.keys.first())
+                directoryListings[directory] = DirectoryListing(modified, now, listing)
+            }
+        }
+        return listing
+    }
+
+    fun industryDirectories(root: File): List<File> =
+        directoryEntries(root).filter { it.isDirectory && !it.name.startsWith(".") }
+
     private val videoExts = setOf("mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "ts", "3gp", "rmvb", "mpg", "mpeg")
     private val skipDirs = setOf(
         "android", "dcim/.thumbnails", ".thumbnails", ".trash", "cache",
         "miui", "tencent", "baidu", "alipaysdk", "autonavi", "lost.dir", "system volume information"
     )
 
-    fun scanDir(dir: File, maxDepth: Int = 3, maxFiles: Int = 2500): List<VideoItem> {
+    fun scanDir(
+        dir: File, maxDepth: Int = 3, maxFiles: Int = 2500, cancelled: () -> Boolean = { false }
+    ): List<VideoItem> {
         if (!dir.exists() || !dir.isDirectory) return emptyList()
         val result = mutableListOf<VideoItem>()
-        val deadline = System.currentTimeMillis() + 3000L
+        val deadline = System.nanoTime() + 3_000_000_000L
         var visited = 0
 
+        val seen = HashSet<String>()
         fun walk(cur: File, depth: Int) {
-            if (depth > maxDepth || visited >= maxFiles || System.currentTimeMillis() > deadline) return
-            val children = cur.listFiles() ?: return
+            if (depth > maxDepth || visited >= maxFiles || Thread.currentThread().isInterrupted || cancelled() || System.nanoTime() > deadline) return
+            if (!seen.add(runCatching { cur.canonicalPath }.getOrDefault(cur.absolutePath))) return
+            val children = directoryEntries(cur)
             for (child in children) {
-                if (visited >= maxFiles || System.currentTimeMillis() > deadline) return
+                if (visited >= maxFiles || Thread.currentThread().isInterrupted || cancelled() || System.nanoTime() > deadline) return
                 visited++
                 val nameLower = child.name.lowercase()
                 if (child.isDirectory) {
@@ -76,7 +117,7 @@ object VideoScanner {
     /**
      * 通过系统 MediaStore 查询所有已索引视频（Android 11+ 最稳定的视频读取方式）
      */
-    fun scanMediaStore(context: Context): List<VideoItem> {
+    fun scanMediaStore(context: Context, cancelled: () -> Boolean = { false }): List<VideoItem> {
         val list = mutableListOf<VideoItem>()
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
@@ -112,7 +153,7 @@ object VideoScanner {
                     cursor.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
                 } else -1
 
-                while (cursor.moveToNext()) {
+                while (!cancelled() && !Thread.currentThread().isInterrupted && cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     val name = cursor.getString(nameCol) ?: continue
                     val mod = cursor.getLong(modCol) * 1000L
@@ -212,36 +253,49 @@ object VideoScanner {
         return roots
     }
 
-    fun scanAllVideos(context: Context, config: AppConfig): List<VideoItem> {
+    fun scanAllVideos(context: Context, config: AppConfig, cancelled: () -> Boolean = { false }): List<VideoItem> {
+        val key = (listOf(config.videoRootDir) + config.industries.map { it.path }).joinToString("\u0000")
+        val version = revision
+        val cache = lastListing
+        if (cache != null && cache.roots == key && System.nanoTime() - cache.refreshedAt < 15_000_000_000) {
+            return cache.files
+        }
         val allVideos = mutableListOf<VideoItem>()
         val seenKeys = HashSet<String>()
 
         // 1. 优先加入 MediaStore 结果（带 content:// URI，权限最稳）
-        for (v in scanMediaStore(context)) {
-            val key = (v.file?.absolutePath ?: v.name).lowercase()
-            if (seenKeys.add(key)) {
+        for (v in scanMediaStore(context, cancelled)) {
+            val pathKey = v.file?.absolutePath ?: v.uri.toString()
+            if (seenKeys.add(pathKey)) {
                 allVideos.add(v)
             }
         }
 
         // 2. 补充扫描本地目录与外接 U 盘（未被 MediaStore 索引到的文件）
         for (root in getSearchRoots(context, config)) {
+            if (Thread.currentThread().isInterrupted || cancelled()) return allVideos
             val depth = if (root.absolutePath == Environment.getExternalStorageDirectory().absolutePath) 2 else 3
-            for (v in scanDir(root, maxDepth = depth)) {
-                val key = (v.file?.absolutePath ?: v.name).lowercase()
-                if (seenKeys.add(key)) {
+            for (v in scanDir(root, maxDepth = depth, cancelled = cancelled)) {
+                val pathKey = v.file?.absolutePath ?: v.uri.toString()
+                if (seenKeys.add(pathKey)) {
                     allVideos.add(v)
                 }
             }
         }
+        synchronized(directoryListings) {
+            if (revision == version && !cancelled() && !Thread.currentThread().isInterrupted) lastListing = VideoListing(key, System.nanoTime(), allVideos)
+        }
         return allVideos
     }
 
-    fun searchByKeywords(context: Context, config: AppConfig, keywords: List<String>): List<VideoItem> {
+    fun searchByKeywords(
+        context: Context, config: AppConfig, keywords: List<String>, cancelled: () -> Boolean = { false }
+    ): List<VideoItem> {
         val cleanKws = keywords.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
         if (cleanKws.isEmpty()) return emptyList()
 
-        val allVideos = scanAllVideos(context, config)
+        val allVideos = scanAllVideos(context, config, cancelled)
+        if (cancelled()) return emptyList()
 
         // 1. 文件名或父目录名包含关键词
         val exact = allVideos.filter { v ->
@@ -256,6 +310,7 @@ object VideoScanner {
             val stem = v.stemLower
             var best = 0.0
             for (kw in cleanKws) {
+                if (kw.length < 2) continue
                 val overlap = kw.toSet().intersect(stem.toSet()).size.toDouble() / maxOf(1, kw.length)
                 if (overlap > best) best = overlap
             }

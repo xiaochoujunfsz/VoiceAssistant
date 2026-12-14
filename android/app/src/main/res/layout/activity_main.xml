@@ -23,7 +23,7 @@
         android:layout_gravity="center"
         android:visibility="gone" />
 
-    <!-- 待机背景提示（无视频播放时显示在数字人下方） -->
+    <!-- 待机背景提示（默认隐藏，保持大屏清爽，仅左下角常驻小数字人） -->
     <LinearLayout
         android:id="@+id/standbyView"
         android:layout_width="wrap_content"
@@ -31,24 +31,26 @@
         android:layout_gravity="bottom|center_horizontal"
         android:layout_marginBottom="130dp"
         android:gravity="center"
-        android:orientation="vertical">
+        android:orientation="vertical"
+        android:visibility="gone">
 
         <TextView
             android:id="@+id/tvStandbySub"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="请喊「小智助手」唤醒（支持一句连说） · 点击小助手也可互动"
+            android:text="请喊「小智助手」唤醒（支持一句连说） · 点击左下角小数字人显示全界面"
             android:textColor="#64748B"
             android:textSize="14sp" />
     </LinearLayout>
 
-    <!-- 常驻互动数字人层（待机时居中大尺寸迎宾，播放视频时自动缩小停靠左下角一直陪伴） -->
+    <!-- 默认左下角常驻小数字人（点击显示/隐藏全界面，长按直接手动唤醒） -->
     <com.voiceassistant.app.ui.DigitalHumanView
         android:id="@+id/digitalHumanView"
-        android:layout_width="360dp"
-        android:layout_height="380dp"
-        android:layout_gravity="center"
-        android:layout_marginBottom="50dp"
+        android:layout_width="140dp"
+        android:layout_height="152dp"
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="18dp"
+        android:layout_marginBottom="18dp"
         android:clickable="true"
         android:focusable="true" />
 
@@ -88,39 +90,41 @@
             android:textSize="14sp" />
     </LinearLayout>
 
-    <!-- 3. 屏幕右下角：极简状态悬浮小圆点（点击展开/隐藏控制台） -->
+    <!-- 3. 备用状态点（已融合进小数字人脚边，默认隐藏以保持桌面清爽） -->
     <FrameLayout
         android:id="@+id/btnFloatingDot"
-        android:layout_width="44dp"
-        android:layout_height="44dp"
-        android:layout_gravity="bottom|end"
-        android:layout_marginEnd="24dp"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="142dp"
         android:layout_marginBottom="24dp"
         android:background="#CC0F172A"
-        android:clickable="true"
-        android:focusable="true">
-
-        <View
-            android:id="@+id/viewStatusDot"
-            android:layout_width="18dp"
-            android:layout_height="18dp"
-            android:layout_gravity="center"
-            android:background="#F59E0B" />
-    </FrameLayout>
-
-    <!-- 4. 默认隐藏的深色控制台遮罩（左侧深色导航栏 + 右侧内容区） -->
-    <FrameLayout
-        android:id="@+id/consoleOverlay"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="#B3000000"
         android:clickable="true"
         android:focusable="true"
         android:visibility="gone">
 
+        <View
+            android:id="@+id/viewStatusDot"
+            android:layout_width="12dp"
+            android:layout_height="12dp"
+            android:layout_gravity="center"
+            android:background="#F59E0B" />
+    </FrameLayout>
+
+    <!-- 4. 默认隐藏的全界面深色控制台遮罩（点击左下角小数字人展开） -->
+    <FrameLayout
+        android:id="@+id/consoleOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#CC000000"
+        android:clickable="true"
+        android:focusable="true"
+        android:padding="20dp"
+        android:visibility="gone">
+
         <LinearLayout
-            android:layout_width="860dp"
-            android:layout_height="500dp"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
             android:layout_gravity="center"
             android:background="#0F172A"
             android:orientation="vertical">
@@ -175,9 +179,19 @@
                     android:id="@+id/btnHideConsole"
                     android:layout_width="wrap_content"
                     android:layout_height="36dp"
+                    android:layout_marginEnd="8dp"
                     android:backgroundTint="#334155"
-                    android:text="隐藏控制台"
+                    android:text="收起到左下角"
                     android:textColor="#F8FAFC"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnExitApp"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:backgroundTint="#991B1B"
+                    android:text="退出"
+                    android:textColor="#FFFFFF"
                     android:textSize="12sp" />
             </LinearLayout>
 
@@ -339,6 +353,14 @@
                             android:textColor="#94A3B8"
                             android:textSize="14sp" />
 
+                        <Button
+                            android:id="@+id/btnVoiceDiagnostics"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="语音与诊断"
+                            android:textColor="#F8FAFC"
+                            android:backgroundTint="#334155" />
+
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
@@ -382,13 +404,43 @@
                         android:padding="14dp"
                         android:visibility="gone">
 
-                        <TextView
-                            android:layout_width="wrap_content"
+                        <LinearLayout
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginBottom="6dp"
-                            android:text="自定义问答对（点选列表项可编辑，未命中时自动使用兜底话术）"
-                            android:textColor="#94A3B8"
-                            android:textSize="12sp" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="自定义问答对"
+                                android:textColor="#F8FAFC"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvQaCacheStatus"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="10dp"
+                                android:layout_marginEnd="8dp"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:singleLine="true"
+                                android:text="支持 Excel/CSV 批量导入，点选列表项可编辑"
+                                android:textColor="#38BDF8"
+                                android:textSize="12sp" />
+
+                            <Button
+                                android:id="@+id/btnQaImportExcel"
+                                android:layout_width="wrap_content"
+                                android:layout_height="34dp"
+                                android:backgroundTint="#0284C7"
+                                android:text="📊 导入Excel/CSV"
+                                android:textColor="#FFFFFF"
+                                android:textSize="12sp" />
+                        </LinearLayout>
 
                         <ListView
                             android:id="@+id/lvQaPairs"

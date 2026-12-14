@@ -2,6 +2,7 @@ package com.voiceassistant.app.core
 
 import com.voiceassistant.app.model.AppConfig
 import com.voiceassistant.app.model.IndustryConfig
+import com.voiceassistant.app.model.QaPair
 import java.io.File
 
 data class ParsedCommand(
@@ -12,6 +13,7 @@ data class ParsedCommand(
     val sortMode: String = "default",
     val keyword: String = "",
     val qaAnswer: String = "",
+    val qaQuestion: String = "",
     val rawText: String = ""
 )
 
@@ -21,54 +23,86 @@ object CommandParser {
         '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9, '十' to 10
     )
 
-    private val playKeywords = listOf("播放", "放一下", "放个", "播一下", "播个", "打开", "看", "来个", "来一个", "放")
+    private val playKeywords = listOf("播放", "放一下", "放个", "播一下", "播个", "打开", "看", "来个", "来一个")
     private val videoKeywords = listOf("视频", "影片", "电影", "宣传片", "短片", "录像", "片段", "演示")
 
-    fun parse(rawText: String, config: AppConfig): ParsedCommand {
-        val text = stripWakePrefix(rawText, config.wakeWords)
+    private val nonCommand = Regex("不要|不想|别再|别[关播放停切打]|不用|不必|不能[关播放停切打]|不需要|不准|不可以|禁止|怎么|如何|为什么|是不是|能否|能不能|可不可以|可以不可以|(?:吗|呢|么)$")
+    private val polite = Regex("^(?:(?:请你|请|帮我|给我|麻烦你|麻烦|你可以|可以|能帮我)|(?:现在|马上))+")
+    private val filler = Regex("(?:吧|啦|啊|谢谢)+$")
+    private val punctuation = Regex("[，。！？、,.!?：:；;\\s]+")
+
+    fun parse(rawText: String, config: AppConfig, index: QuestionIndex = QuestionIndex(config.qaPairs)): ParsedCommand {
+        val text = stripWakePrefix(rawText, config.wakeWords).replace(punctuation, "")
         if (text.isEmpty()) return ParsedCommand("unknown", rawText = rawText)
+
+        fun qaResult(hit: QuestionIndex.Hit?): ParsedCommand =
+            if (hit == null) ParsedCommand("unknown", rawText = rawText)
+            else ParsedCommand("qa_reply", qaAnswer = hit.answer, qaQuestion = hit.question, rawText = rawText)
+
+        index.exact(text)?.let { return qaResult(it) }
+        if (nonCommand.containsMatchIn(text)) return qaResult(index.match(text))
+        val wording = text.replace(polite, "").replace(filler, "")
+        fun control(vararg phrases: String): Boolean = phrases.any {
+            val variants = listOf(it, "${it}视频", "视频$it", "把视频$it", "把声音$it")
+            wording in variants || wording.removeSuffix("一下") in variants
+        }
 
         // 1. 播放器控制类指令
         when {
-            listOf("退出全屏", "取消全屏", "小屏", "还原窗口").any { it in text } ->
+            control("退出全屏", "取消全屏", "小屏", "还原窗口") ->
                 return ParsedCommand("exit_fullscreen", rawText = rawText)
-            listOf("全屏", "放大屏幕", "最大化").any { it in text } ->
+            control("全屏", "放大屏幕", "最大化") ->
                 return ParsedCommand("fullscreen", rawText = rawText)
-            listOf("静音", "取消静音", "闭嘴").any { it in text } ->
+            control("取消静音", "恢复声音") ->
+                return ParsedCommand("unmute", rawText = rawText)
+            control("静音", "闭嘴") ->
                 return ParsedCommand("mute", rawText = rawText)
-            listOf("声音大", "音量大", "大声", "调高音量", "增大音量", "音量加").any { it in text } ->
+            control("声音大", "音量大", "大声", "调高音量", "增大音量", "音量加", "声音大一点", "大声一点", "大声点") ->
                 return ParsedCommand("volume_up", rawText = rawText)
-            listOf("声音小", "音量小", "小声", "调低音量", "减小音量", "音量减").any { it in text } ->
+            control("声音小", "音量小", "小声", "调低音量", "减小音量", "音量减", "声音小一点", "小声一点", "小声点") ->
                 return ParsedCommand("volume_down", rawText = rawText)
-            listOf("下一个", "下一部", "下一集", "换一个", "切歌", "切视频").any { it in text } ->
+            control("下一个", "下一部", "下一集", "换一个", "切歌", "切视频") ->
                 return ParsedCommand("next_video", rawText = rawText)
-            listOf("上一个", "上一部", "上一集").any { it in text } ->
+            control("上一个", "上一部", "上一集") ->
                 return ParsedCommand("prev_video", rawText = rawText)
-            listOf("快进", "往后跳", "前进一点").any { it in text } ->
+            control("快进", "往后跳", "前进一点") ->
                 return ParsedCommand("forward", rawText = rawText)
-            listOf("快退", "后退", "倒退", "往前跳").any { it in text } ->
+            control("快退", "后退", "倒退", "往前跳") ->
                 return ParsedCommand("backward", rawText = rawText)
-            listOf(
+            control(
                 "关闭视频", "关闭播放", "停止播放", "关掉视频", "退出播放", "退出视频", "结束播放", "关闭播放器",
                 "返回主界面", "回到主界面", "返回首页", "回到首页", "返回主页", "回到主页", "退回主界面"
-            ).any { it in text } ->
+            ) ->
                 return ParsedCommand("close_video", rawText = rawText)
-            listOf("暂停", "停一下", "继续播放", "继续", "恢复播放").any { it in text } ->
-                return ParsedCommand("play_pause", rawText = rawText)
+            control("暂停", "停一下") ->
+                return ParsedCommand("pause", rawText = rawText)
+            control("继续播放", "继续", "恢复播放") ->
+                return ParsedCommand("resume", rawText = rawText)
         }
 
         // 2. 行业匹配（配置 + 视频总目录下子文件夹）
-        val matchedInd = matchIndustry(text, config)
-        val hasPlay = playKeywords.any { it in text }
-        val hasVideo = videoKeywords.any { it in text }
+        val hasPlay = playKeywords.any { wording.startsWith(it) } ||
+            listOf("随机", "随便", "我想看", "我要看").any { wording.startsWith(it) }
+        val hasVideo = videoKeywords.any { it in wording }
+        val isOpenFolder = listOf("文件夹", "目录", "路径").any { it in wording } &&
+            listOf("打开", "进入", "查看", "浏览").any { wording.startsWith(it) }
+        val matchedInd = if (hasPlay || isOpenFolder) matchIndustry(text, config) else null
         val idx = extractVideoIndex(text)
         val sortMode = when {
-            listOf("最新", "最近").any { it in text } -> "latest"
-            listOf("随机", "随便").any { it in text } -> "random"
+            listOf("最新", "最近").any { it in wording } -> "latest"
+            listOf("随机", "随便").any { it in wording } -> "random"
             else -> "default"
         }
 
-        if (matchedInd != null) {
+        if (isOpenFolder && (matchedInd != null || config.videoRootDir.isNotBlank())) {
+            return ParsedCommand(
+                action = "open_folder",
+                industryName = matchedInd?.name ?: "视频总目录",
+                targetDir = matchedInd?.path ?: config.videoRootDir,
+                rawText = rawText
+            )
+        }
+        if (matchedInd != null && hasPlay) {
             return ParsedCommand(
                 action = "play_video",
                 industryName = matchedInd.name,
@@ -80,7 +114,8 @@ object CommandParser {
         }
 
         // 3. 通用视频关键词搜索（如“帮我播放产品演示视频”）
-        if (hasVideo || (hasPlay && (idx != null || sortMode != "default"))) {
+        if (hasPlay && (hasVideo || idx != null || sortMode != "default" ||
+                listOf("播放", "放一下", "放个", "播一下", "播个", "我想看", "我要看").any { wording.startsWith(it) })) {
             val kw = extractVideoKeyword(text)
             return ParsedCommand(
                 action = "play_video",
@@ -92,17 +127,7 @@ object CommandParser {
             )
         }
 
-        // 4. 自定义问答对（支持相似问 + 模糊匹配）
-        val qaAns = matchQaPair(text, config)
-        if (qaAns != null) {
-            return ParsedCommand(
-                action = "qa_reply",
-                qaAnswer = qaAns,
-                rawText = rawText
-            )
-        }
-
-        return ParsedCommand("unknown", rawText = rawText)
+        return qaResult(index.match(text))
     }
 
     private fun stripWakePrefix(raw: String, wakeWords: List<String>): String {
@@ -130,7 +155,7 @@ object CommandParser {
         // 自动补充视频总目录下的子文件夹作为行业候选
         val rootFile = File(config.videoRootDir)
         if (rootFile.exists() && rootFile.isDirectory) {
-            rootFile.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }?.forEach { dir ->
+            VideoScanner.industryDirectories(rootFile).forEach { dir ->
                 candidates.add(dir.name to IndustryConfig(dir.name, mutableListOf(), dir.absolutePath))
             }
         }
@@ -167,65 +192,83 @@ object CommandParser {
         return if (s.length >= 2) s else ""
     }
 
-    private fun normalizeQa(s: String): String {
-        return s.trim().replace(Regex("[，。！？、,.!?\\s；;：:\"'“”‘’（）()]+"), "").lowercase()
-    }
+}
 
-    private fun matchQaPair(text: String, config: AppConfig): String? {
-        val normIn = normalizeQa(text)
-        if (normIn.isEmpty() || config.qaPairs.isEmpty()) return null
+/** 问答配置变更后重建，先查精确问句，再对有公共字符的候选评分。 */
+class QuestionIndex(pairs: List<QaPair>) {
+    data class Hit(val question: String, val answer: String)
 
-        var bestExactScore = -1.0
-        var bestExactAns: String? = null
-        var bestFuzzyScore = 0.0
-        var bestFuzzyAns: String? = null
+    private data class Entry(val text: String, val chars: Set<Char>, val hit: Hit)
+    private val exact = LinkedHashMap<String, Entry>()
+    private val postings = HashMap<Char, MutableList<Entry>>()
+    private val punctuation = Regex("[，。！？、,.!?\\s；;：:\"'“”‘’（）()]+")
+    val size: Int get() = exact.size
 
-        for (qa in config.qaPairs) {
-            val allQs = listOf(qa.question) + qa.similarQuestions
-            for (q in allQs) {
-                val normQ = normalizeQa(q)
-                if (normQ.isEmpty()) continue
-                if (normIn == normQ) return qa.answer
-
-                if (normQ.length >= 2 && (normQ in normIn || normIn in normQ)) {
-                    val overlap = minOf(normQ.length, normIn.length).toDouble() / maxOf(normQ.length, normIn.length)
-                    if (overlap >= 0.45) {
-                        val score = normQ.length * 10.0 + overlap
-                        if (score > bestExactScore) {
-                            bestExactScore = score
-                            bestExactAns = qa.answer
-                        }
-                    }
-                }
-
-                val sim = combinedSimilarity(normIn, normQ)
-                if (sim >= 0.62 && sim > bestFuzzyScore) {
-                    bestFuzzyScore = sim
-                    bestFuzzyAns = qa.answer
-                }
+    init {
+        for (pair in pairs) {
+            val hit = Hit(pair.question.trim(), pair.answer.trim())
+            if (hit.question.isEmpty() || hit.answer.isEmpty()) continue
+            for (wording in listOf(hit.question) + pair.similarQuestions) {
+                val text = normalize(wording)
+                if (text.isEmpty() || text in exact) continue
+                val entry = Entry(text, text.toSet(), hit)
+                exact[text] = entry
+                for (c in entry.chars) postings.getOrPut(c) { mutableListOf() }.add(entry)
             }
         }
-        return bestExactAns ?: bestFuzzyAns
     }
 
-    private fun combinedSimilarity(a: String, b: String): Double {
-        val lcs = longestCommonSubsequence(a, b)
-        val seqRatio = (2.0 * lcs) / maxOf(1, a.length + b.length)
-        val setA = a.toSet()
-        val setB = b.toSet()
-        val union = (setA + setB).size
-        val charRatio = if (union == 0) 0.0 else (setA intersect setB).size.toDouble() / union
-        return 0.65 * seqRatio + 0.35 * charRatio
+    private fun normalize(text: String) = text.replace(punctuation, "").trim().lowercase()
+
+    fun exact(text: String): Hit? = exact[normalize(text)]?.hit
+
+    fun match(text: String): Hit? {
+        val input = normalize(text)
+        exact[input]?.let { return it.hit }
+        if (input.length < 2) return null
+        val chars = input.toSet()
+        val candidates = LinkedHashSet<Entry>()
+        for (c in chars) postings[c]?.let(candidates::addAll)
+
+        var subset: Entry? = null
+        var subsetLength = 0
+        var fuzzy: Entry? = null
+        var bestScore = 0.0
+        for (entry in candidates) {
+            val other = entry.text
+            val short = minOf(input.length, other.length)
+            val long = maxOf(input.length, other.length)
+            if (short < 2 || short * 4 < long) continue
+            if ((input in other || other in input) && short.toDouble() / long >= 0.45) {
+                if (other.length > subsetLength) {
+                    subset = entry
+                    subsetLength = other.length
+                }
+                continue
+            }
+            if (subset != null) continue
+            val overlap = chars.count { it in entry.chars }
+            val charScore = overlap.toDouble() / (chars.size + entry.chars.size - overlap)
+            val span = input.length + other.length
+            if (0.65 * (2.0 * short / span) + 0.35 * charScore < 0.62) continue
+            val score = 0.65 * (2.0 * longestCommonSubsequence(input, other) / span) + 0.35 * charScore
+            if (score >= 0.62 && score > bestScore) {
+                bestScore = score
+                fuzzy = entry
+            }
+        }
+        return (subset ?: fuzzy)?.hit
     }
 
     private fun longestCommonSubsequence(a: String, b: String): Int {
         val dp = IntArray(b.length + 1)
-        for (i in 1..a.length) {
-            var prev = 0
-            for (j in 1..b.length) {
+        for (left in a) {
+            var previous = 0
+            for (index in b.indices) {
+                val j = index + 1
                 val temp = dp[j]
-                dp[j] = if (a[i - 1] == b[j - 1]) prev + 1 else maxOf(dp[j], dp[j - 1])
-                prev = temp
+                dp[j] = if (left == b[index]) previous + 1 else maxOf(dp[j], dp[j - 1])
+                previous = temp
             }
         }
         return dp[b.length]
