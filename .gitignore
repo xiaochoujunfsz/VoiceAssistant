@@ -10,6 +10,7 @@ dist/
 build/
 release/
 demo_videos/
+tts_cache/
 *.spec
 
 # 安卓构建产物与本地缓存

@@ -1,12 +1,18 @@
 """离线模型一键下载与校验脚本（仅首次部署时需要联网）"""
 
 import sys
+import shutil
 import tarfile
+import zipfile
 from pathlib import Path
 import requests
 
 BASE_DIR = Path(__file__).resolve().parent
 MODELS_DIR = BASE_DIR / "models"
+
+LIBMPV_URLS = [
+    "https://api.nuget.org/v3-flatcontainer/endpne.libmpv.windows/0.41.0/endpne.libmpv.windows.0.41.0.nupkg",
+]
 
 # 压缩包类模型（KWS）
 ARCHIVE_MODELS = {
@@ -108,6 +114,25 @@ def ensure_models() -> bool:
     """检查并下载所有缺失的离线模型"""
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     all_ok = True
+
+    # 内置播放器使用 libmpv，保存 DLL 而不把 80MB NuGet 包带进运行目录。
+    libmpv_path = MODELS_DIR / "libmpv-2.dll"
+    if not libmpv_path.exists():
+        package_path = MODELS_DIR / "libmpv.windows.nupkg"
+        print("\n[开始部署] 内置视频播放器 libmpv")
+        if (not package_path.exists() and not download_file(LIBMPV_URLS, package_path)):
+            print("[错误] 无法下载内置播放器")
+            all_ok = False
+        elif package_path.exists():
+            try:
+                with zipfile.ZipFile(package_path) as package:
+                    with package.open("build/x64/libmpv-2.dll") as src, open(libmpv_path, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                package_path.unlink(missing_ok=True)
+                print(f"[完成] 内置播放器已部署至 {libmpv_path}")
+            except Exception as exc:
+                print(f"[错误] 内置播放器解压失败：{exc}")
+                all_ok = False
 
     for _, info in ARCHIVE_MODELS.items():
         target_dir: Path = info["target_dir"]

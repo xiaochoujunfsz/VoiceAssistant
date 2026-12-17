@@ -2,6 +2,8 @@
 
 import datetime
 import math
+import queue
+import threading
 from pathlib import Path
 import time
 import tkinter as tk
@@ -10,17 +12,29 @@ from typing import Callable, Dict, List, Optional
 
 from PIL import Image, ImageTk
 
+from core.audio_hub import audio_devices
 from core.config_manager import BASE_DIR, ConfigManager
+from core.qa_excel_importer import export_qa_csv_template, import_qa_from_excel
 
 
 # 状态对应的颜色主题
 STATE_STYLES = {
     "loading": ("#f59e0b", "加载中"),
     "idle": ("#22c55e", "待机监听"),
+    "followup": ("#06b6d4", "连续监听中"),
     "listening": ("#38bdf8", "已唤醒·请说话"),
     "recognizing": ("#a855f7", "识别中"),
     "error": ("#ef4444", "异常"),
 }
+
+
+def _save_config(parent, cfg_mgr: ConfigManager, **changes) -> bool:
+    try:
+        cfg_mgr.save(**changes)
+        return True
+    except (OSError, ValueError) as exc:
+        messagebox.showerror("保存失败", str(exc), parent=parent)
+        return False
 
 
 class SettingsDialog(tk.Toplevel):
@@ -129,7 +143,7 @@ class SettingsDialog(tk.Toplevel):
         ).pack(side="left", padx=(4, 12))
 
         tk.Label(
-            row3, text="语速(0.8~1.5)：", bg="#1e293b", fg="#cbd5e1",
+            row3, text="语速(0.7~1.6)：", bg="#1e293b", fg="#cbd5e1",
             font=("Microsoft YaHei UI", 9)
         ).pack(side="left")
         self.var_speed = tk.StringVar(value=str(self.cfg_mgr.data.get("tts_speed", 1.15)))
@@ -175,6 +189,13 @@ class SettingsDialog(tk.Toplevel):
         frame_root.pack(fill="x", **pad)
         r_row = tk.Frame(frame_root, bg="#1e293b")
         r_row.pack(fill="x", padx=10, pady=8)
+        self.var_loop = tk.BooleanVar(value=self.cfg_mgr.data.get("loop_video", False))
+        tk.Checkbutton(
+            r_row, text="循环播放", variable=self.var_loop,
+            bg="#1e293b", fg="#cbd5e1", selectcolor="#0f172a",
+            activebackground="#1e293b", activeforeground="#f8fafc",
+            font=("Microsoft YaHei UI", 9)
+        ).pack(side="right", padx=(6, 0))
         self.var_root_dir = tk.StringVar(value=self.cfg_mgr.data.get("video_root_dir", ""))
         tk.Entry(
             r_row, textvariable=self.var_root_dir,
@@ -361,6 +382,7 @@ class SettingsDialog(tk.Toplevel):
         self.var_beep.set(bool(self.cfg_mgr.data.get("beep_enabled", True)))
         self.var_tts.set(bool(self.cfg_mgr.data.get("tts_enabled", True)))
         self.var_auto_fs.set(bool(self.cfg_mgr.data.get("auto_fullscreen", True)))
+        self.var_loop.set(bool(self.cfg_mgr.data.get("loop_video", False)))
         self.var_speaker_id.set(str(self.cfg_mgr.data.get("tts_speaker_id", 1)))
         self.var_speed.set(str(self.cfg_mgr.data.get("tts_speed", 1.15)))
         self.var_fallback.set(str(self.cfg_mgr.data.get("fallback_reply", "")))
@@ -429,18 +451,19 @@ class SettingsDialog(tk.Toplevel):
             self._sync_root_to_industries(silent=True)
 
         sid, spd = self._parse_voice_params()
-        self.cfg_mgr.data["wake_words"] = wake_words
-        self.cfg_mgr.data["wake_reply"] = self.var_wake_reply.get().strip()
-        self.cfg_mgr.data["kws_threshold"] = round(float(self.var_threshold.get()), 2)
-        self.cfg_mgr.data["beep_enabled"] = bool(self.var_beep.get())
-        self.cfg_mgr.data["tts_enabled"] = bool(self.var_tts.get())
-        self.cfg_mgr.data["tts_speaker_id"] = sid
-        self.cfg_mgr.data["tts_speed"] = spd
-        self.cfg_mgr.data["auto_fullscreen"] = bool(self.var_auto_fs.get())
-        self.cfg_mgr.data["fallback_reply"] = self.var_fallback.get().strip() or "抱歉，我暂时没有对应的操作，您可以说“帮我播放医药视频”或“打开医药文件夹”。"
-        self.cfg_mgr.data["video_root_dir"] = new_root
-        self.cfg_mgr.data["industries"] = self.industries_data
-        self.cfg_mgr.save()
+        try:
+            threshold = round(float(self.var_threshold.get()), 2)
+        except (tk.TclError, ValueError):
+            messagebox.showwarning("提示", "唤醒阈值需要填写 0.05 到 0.80 之间的数字", parent=self)
+            return
+        if not _save_config(
+            self, self.cfg_mgr, wake_words=wake_words, wake_reply=self.var_wake_reply.get().strip(),
+            kws_threshold=threshold, beep_enabled=self.var_beep.get(), tts_enabled=self.var_tts.get(),
+            tts_speaker_id=sid, tts_speed=spd, auto_fullscreen=self.var_auto_fs.get(),
+            loop_video=self.var_loop.get(), fallback_reply=self.var_fallback.get().strip(),
+            video_root_dir=new_root, industries=self.industries_data,
+        ):
+            return
 
         self.on_saved()
         self.destroy()
@@ -450,7 +473,7 @@ class VoiceOverlayWindow:
     """
     极简悬浮字幕界面：
     - 默认隐藏控制台，只在屏幕底部正中间以无边框悬浮字幕显示语音识别文字
-    - 右下角提供一个极小的状态小圆球（左键展开/隐藏控制台，右键菜单进设置/退出）
+    - 左下角数字人可展开控制台，右键进入设置或退出
     """
 
     def __init__(
@@ -461,6 +484,7 @@ class VoiceOverlayWindow:
         on_settings_saved: Callable[[], None],
         on_close: Callable[[], None],
         on_preview_voice: Optional[Callable[[int, float], None]] = None,
+        on_qa_changed: Optional[Callable[[], None]] = None,
     ):
         self.cfg_mgr = cfg_mgr
         self.on_manual_wake = on_manual_wake
@@ -468,10 +492,13 @@ class VoiceOverlayWindow:
         self.on_settings_saved = on_settings_saved
         self.on_close = on_close
         self.on_preview_voice = on_preview_voice
+        self.on_qa_changed = on_qa_changed
 
-        self.auto_hide_ms = int(float(cfg_mgr.data.get("ui", {}).get("subtitle_auto_hide_sec", 6.0)) * 1000)
+        self.auto_hide_ms = int(float(cfg_mgr.data.get("ui", {}).get("subtitle_auto_hide_sec", 3.2)) * 1000)
         self._hide_after_id: Optional[str] = None
         self._console_visible = False
+        self._closed = False
+        self._events = queue.SimpleQueue()
         self._drag_offset = (0, 0)
 
         # 主根窗口：屏幕底部正中间的纯净无边框字幕条
@@ -486,6 +513,9 @@ class VoiceOverlayWindow:
         self._build_mini_badge()
         self._build_console_window()
         self._build_context_menu()
+        self.root.after(40, self._drain_events)
+        if cfg_mgr.load_warning:
+            self.show_info("配置提示", cfg_mgr.load_warning)
 
         # 初始居中停靠在屏幕底部正中间，显示启动加载状态
         self._position_subtitle_center()
@@ -524,7 +554,7 @@ class VoiceOverlayWindow:
             widget.bind("<Button-3>", self._show_context_menu)
 
     def _build_mini_badge(self) -> None:
-        """构建屏幕右下角透明悬浮互动数字人（支持呼吸悬浮、实时对口型、拖动、点击开控制台）"""
+        """构建屏幕左下角透明悬浮互动小数字人（支持呼吸悬浮、实时对口型、拖动、点击展开全界面）"""
         self.badge = tk.Toplevel(self.root)
         self.badge.overrideredirect(True)
         self.badge.attributes("-topmost", True)
@@ -550,7 +580,7 @@ class VoiceOverlayWindow:
 
         if has_mascot:
             win_w, win_h = 148, 206
-            self.badge.geometry(f"{win_w}x{win_h}+{sw - win_w - 22}+{sh - win_h - 58}")
+            self.badge.geometry(f"{win_w}x{win_h}+22+{sh - win_h - 58}")
             self.badge_canvas = tk.Canvas(
                 self.badge, width=win_w, height=win_h, bg=transparent_key, highlightthickness=0, cursor="hand2"
             )
@@ -572,7 +602,7 @@ class VoiceOverlayWindow:
         else:
             size = 34
             self.badge.attributes("-alpha", 0.82)
-            self.badge.geometry(f"{size}x{size}+{sw - size - 22}+{sh - size - 64}")
+            self.badge.geometry(f"{size}x{size}+22+{sh - size - 64}")
             self.badge_canvas = tk.Canvas(
                 self.badge, width=size, height=size, bg=transparent_key, highlightthickness=0, cursor="hand2"
             )
@@ -701,7 +731,7 @@ class VoiceOverlayWindow:
             relief="flat", cursor="hand2", font=("Microsoft YaHei UI", 9), padx=10, pady=3
         ).pack(side="right", padx=(4, 12), pady=7)
         tk.Button(
-            top, text="隐藏控制台", command=self.hide_console,
+            top, text="收起到左下角", command=self.hide_console,
             bg="#334155", fg="#f8fafc", activebackground="#475569", activeforeground="#ffffff",
             relief="flat", cursor="hand2", font=("Microsoft YaHei UI", 9), padx=10, pady=3
         ).pack(side="right", padx=4, pady=7)
@@ -752,6 +782,7 @@ class VoiceOverlayWindow:
         _make_nav_btn("run", "▶  运行监控与测试")
         self.btn_nav_qa = _make_nav_btn("qa", f"💬  问答对管理 ({len(self.cfg_mgr.data.get('qa_pairs', []))})")
 
+        _make_nav_btn("audio", "语音与诊断")
         # 左侧分隔线 + 系统设置快捷入口
         tk.Frame(sidebar, bg="#263449", height=1).pack(fill="x", padx=12, pady=14)
         tk.Button(
@@ -829,7 +860,7 @@ class VoiceOverlayWindow:
         tk.Label(mid, text="执行结果 / 语音回复：", bg="#0f172a", fg="#64748b", font=("Microsoft YaHei UI", 9)).pack(anchor="w")
         self.lbl_feedback = tk.Label(
             mid,
-            text="提示：平时可隐藏本控制台，说话时仅在屏幕底部正中间显示字幕并用 AI 语音回复。点击右下角小圆点可随时呼出本窗口。",
+            text="提示：默认仅在屏幕左下角显示小数字人，点击小数字人可随时展开或收起全界面；说话时在底部正中间显示字幕并用 AI 语音回复。",
             bg="#0f172a",
             fg="#94a3b8",
             font=("Microsoft YaHei UI", 10),
@@ -865,12 +896,24 @@ class VoiceOverlayWindow:
         qa_header = tk.Frame(page_qa, bg="#0f172a")
         qa_header.pack(fill="x", padx=14, pady=(12, 6))
         tk.Label(
-            qa_header, text="自定义问答对（支持相似问）",
+            qa_header, text="自定义问答对",
             bg="#0f172a", fg="#f8fafc", font=("Microsoft YaHei UI", 11, "bold")
         ).pack(side="left")
-        tk.Label(
-            qa_header, text="未命中视频指令与问答对时，自动使用【系统设置】中的兜底话术",
-            bg="#0f172a", fg="#94a3b8", font=("Microsoft YaHei UI", 8)
+        self.lbl_qa_cache = tk.Label(
+            qa_header, text="",
+            bg="#0f172a", fg="#38bdf8", font=("Microsoft YaHei UI", 9)
+        )
+        self.lbl_qa_cache.pack(side="left", padx=(10, 0))
+        self.btn_import = tk.Button(
+            qa_header, text="导入 Excel / CSV", command=self._import_qa_excel,
+            bg="#0284c7", fg="#ffffff", activebackground="#0369a1", activeforeground="#ffffff",
+            relief="flat", cursor="hand2", font=("Microsoft YaHei UI", 9, "bold"), padx=10, pady=3
+        )
+        self.btn_import.pack(side="right", padx=(6, 0))
+        tk.Button(
+            qa_header, text="📄 导出 Excel 模板", command=self._export_qa_template,
+            bg="#334155", fg="#f8fafc", activebackground="#475569", activeforeground="#ffffff",
+            relief="flat", cursor="hand2", font=("Microsoft YaHei UI", 9), padx=10, pady=3
         ).pack(side="right")
 
         qa_cols = ("question", "similar", "answer")
@@ -911,11 +954,94 @@ class VoiceOverlayWindow:
         tk.Button(r_btn, text="测试这条问答", command=self._test_selected_qa, bg="#334155", fg="#f8fafc", relief="flat", cursor="hand2", font=("Microsoft YaHei UI", 9), padx=10, pady=3).pack(side="right", padx=4)
         tk.Button(r_btn, text="添加 / 更新并保存", command=self._save_qa_item, bg="#16a34a", fg="#ffffff", relief="flat", cursor="hand2", font=("Microsoft YaHei UI", 9, "bold"), padx=14, pady=3).pack(side="right", padx=4)
 
+        self._build_audio_page()
         # 默认选中运行监控页
         self._switch_console_page("run")
 
         # 启动时默认隐藏控制台
         self.console.withdraw()
+
+    def _build_audio_page(self):
+        page = tk.Frame(self.content_area, bg="#0f172a", padx=16, pady=12)
+        self._nav_pages["audio"] = page
+        page.columnconfigure(1, weight=1)
+        page.rowconfigure(9, weight=1)
+        fields = {}
+        devices = {}
+
+        def label(row, title):
+            tk.Label(page, text=title, bg="#0f172a", fg="#cbd5e1",
+                     font=("Microsoft YaHei UI", 10)).grid(row=row, column=0, sticky="w", pady=4)
+
+        for row, (key, title) in enumerate([("input", "麦克风"), ("output", "扬声器")]):
+            label(row, title)
+            options = ["系统默认", *audio_devices(key)]
+            name = key + "_device"
+            devices[name] = options
+            fields[name] = tk.StringVar()
+            ttk.Combobox(page, values=options, state="readonly", textvariable=fields[name]).grid(
+                row=row, column=1, columnspan=2, sticky="ew", padx=8)
+
+        ranges = [
+            ("follow_up_sec", "连续监听（秒）", 0, 60, 1, 8),
+            ("barge_threshold", "打断音量阈值", 0.004, 0.08, 0.002, 0.016),
+            ("duck_percent", "播报时视频音量（%）", 0, 100, 5, 25),
+        ]
+        for row, (key, title, low, high, step, default) in enumerate(ranges, 2):
+            label(row, title)
+            fields[key] = tk.DoubleVar(value=default)
+            tk.Scale(page, variable=fields[key], from_=low, to=high, resolution=step,
+                     orient="horizontal", bg="#0f172a", fg="#e2e8f0", highlightthickness=0,
+                     troughcolor="#334155", activebackground="#38bdf8").grid(
+                row=row, column=1, columnspan=2, sticky="ew", padx=8)
+
+        status = tk.StringVar()
+
+        def reload_audio():
+            for name, options in devices.items():
+                value = self.cfg_mgr.data.get(name)
+                fields[name].set(value if value in options else options[0])
+            for key, _, _, _, _, default in ranges:
+                fields[key].set(self.cfg_mgr.data.get(key, default))
+            status.set("")
+
+        self._reload_audio = reload_audio
+        reload_audio()
+
+        def save():
+            changes = {key: var.get() for key, var in fields.items()}
+            for key in devices:
+                if changes[key] == "系统默认":
+                    changes[key] = None
+            changed = any(changes[k] != self.cfg_mgr.data.get(k) for k in devices)
+            if _save_config(self.console, self.cfg_mgr, **changes):
+                status.set("已保存，音频设备将在重启后切换" if changed else "已保存")
+
+        ttk.Button(page, text="保存语音设置", command=save).grid(row=5, column=0, sticky="w", pady=6)
+        tk.Label(page, textvariable=status, fg="#4ade80", bg="#0f172a").grid(row=5, column=1, sticky="w")
+        ttk.Button(page, text="刷新视频索引", command=lambda: self.refresh_videos()).grid(row=5, column=2)
+        info = tk.Label(page, anchor="w", justify="left", fg="#7dd3fc", bg="#0f172a", wraplength=580)
+        info.grid(row=6, column=0, columnspan=3, sticky="ew", pady=6)
+        label(7, "本次问答记录")
+        ttk.Button(page, text="清空记录", command=lambda: self.history.clear()).grid(row=7, column=2)
+        logs = ttk.Treeview(page, columns=("time", "text", "hit"), show="headings", height=4)
+        for name, title, width in (("time", "时间", 80), ("text", "识别内容", 230), ("hit", "匹配问题", 190)):
+            logs.heading(name, text=title)
+            logs.column(name, width=width)
+        logs.grid(row=9, column=0, columnspan=3, sticky="nsew")
+        previous = []
+
+        def tick():
+            if page.winfo_ismapped():
+                info.config(text=self.diagnostics())
+                current = list(self.history)
+                if previous != current:
+                    previous[:] = current
+                    logs.delete(*logs.get_children())
+                    for item in current:
+                        logs.insert("", "end", values=item)
+            self.root.after(650, tick)
+        self.root.after(650, tick)
 
     def _switch_console_page(self, page_key: str) -> None:
         """切换控制台左侧导航对应的内容页"""
@@ -936,8 +1062,7 @@ class VoiceOverlayWindow:
         self._switch_console_page("qa")
 
     def _refresh_qa_tree(self) -> None:
-        for item in self.qa_tree.get_children():
-            self.qa_tree.delete(item)
+        self.qa_tree.delete(*self.qa_tree.get_children())
         qa_pairs = self.cfg_mgr.data.get("qa_pairs", [])
         for qa in qa_pairs:
             sim = "，".join(qa.get("similar_questions", []))
@@ -966,9 +1091,8 @@ class VoiceOverlayWindow:
         qa_list = list(self.cfg_mgr.data.get("qa_pairs", []))
         qa_list = [x for x in qa_list if str(x.get("question", "")).strip() != q]
         qa_list.append({"question": q, "similar_questions": sims, "answer": ans})
-        self.cfg_mgr.data["qa_pairs"] = qa_list
-        self.cfg_mgr.save()
-        self._refresh_qa_tree()
+        if not self._replace_qa(qa_list):
+            return
         self.var_qa_q.set("")
         self.var_qa_sim.set("")
         self.var_qa_ans.set("")
@@ -981,9 +1105,15 @@ class VoiceOverlayWindow:
         if vals:
             target_q = vals[0]
             qa_list = [x for x in self.cfg_mgr.data.get("qa_pairs", []) if str(x.get("question", "")).strip() != target_q]
-            self.cfg_mgr.data["qa_pairs"] = qa_list
-            self.cfg_mgr.save()
-            self._refresh_qa_tree()
+            self._replace_qa(qa_list)
+
+    def _replace_qa(self, qa_list) -> bool:
+        if not _save_config(self.console, self.cfg_mgr, qa_pairs=qa_list):
+            return False
+        self._refresh_qa_tree()
+        if self.on_qa_changed:
+            self.on_qa_changed()
+        return True
 
     def _test_selected_qa(self) -> None:
         q = self.var_qa_q.get().strip()
@@ -995,6 +1125,96 @@ class VoiceOverlayWindow:
                     q = vals[0]
         if q:
             self.on_simulate_text(q)
+
+    def _export_qa_template(self) -> None:
+        file_path = filedialog.asksaveasfilename(
+            parent=self.console,
+            title="导出问答对 Excel 模板（可直接用 Excel 编辑后再导入）",
+            defaultextension=".csv",
+            initialfile="问答对导入模板.csv",
+            filetypes=[("CSV 表格（Excel 直接打开）", "*.csv"), ("所有文件", "*.*")],
+        )
+        if not file_path:
+            return
+        try:
+            export_qa_csv_template(Path(file_path), self.cfg_mgr.data.get("qa_pairs", []))
+            messagebox.showinfo(
+                "导出成功",
+                f"问答对模板已保存到：\n{file_path}\n\n可直接用 Excel 打开编辑（列顺序：标准问 | 相似问 | 回复内容），保存为 .xlsx 或 .csv 后点「导入 Excel / CSV」即可批量录入。",
+                parent=self.console,
+            )
+        except Exception as e:
+            messagebox.showerror("导出失败", f"无法导出模板：\n{e}", parent=self.console)
+
+    def _import_qa_excel(self) -> None:
+        file_path = filedialog.askopenfilename(
+            parent=self.console,
+            title="选择包含问答对的 Excel (.xlsx) 或 CSV 文件",
+            filetypes=[("Excel / CSV 表格", "*.xlsx *.csv"), ("Excel 工作簿", "*.xlsx"), ("CSV 文件", "*.csv"), ("所有文件", "*.*")],
+        )
+        if not file_path:
+            return
+        self.btn_import.config(state="disabled", text="正在读取表格…")
+
+        def read_table():
+            try:
+                pairs, skipped = import_qa_from_excel(Path(file_path))
+            except Exception as exc:
+                self._post(lambda error=str(exc): self._finish_import([], 0, error))
+            else:
+                self._post(lambda: self._finish_import(pairs, skipped))
+
+        threading.Thread(target=read_table, daemon=True).start()
+
+    def _finish_import(self, pairs, skipped, error=None) -> None:
+        self.btn_import.config(state="normal", text="导入 Excel / CSV")
+        if error is not None:
+            messagebox.showerror("导入失败", f"解析表格失败：\n{error}", parent=self.console)
+            return
+        if not pairs:
+            messagebox.showwarning(
+                "未识别到有效问答对",
+                "请确认表格列结构如下（首行表头会自动跳过）：\n\n"
+                "• 3列格式：标准问 | 相似问（逗号分隔） | 回复内容\n"
+                "• 2列格式：标准问 | 回复内容",
+                parent=self.console,
+            )
+            return
+
+        skip_note = f"（跳过 {skipped} 行空/无效行）" if skipped > 0 else ""
+        choice = messagebox.askyesnocancel(
+            "选择导入方式",
+            f"成功从表格解析到 {len(pairs)} 条问答对{skip_note}。\n\n"
+            "• 点击【是】：合并导入（推荐：保留现有问答，同标准问自动更新）\n"
+            "• 点击【否】：覆盖全部（清空原有问答，仅保留本次导入内容）\n"
+            "• 点击【取消】：放弃本次导入",
+            parent=self.console,
+        )
+        if choice is None:
+            return
+
+        if choice:
+            qa_list = list(self.cfg_mgr.data.get("qa_pairs", []))
+            by_q = {str(x.get("question", "")).strip(): idx for idx, x in enumerate(qa_list)}
+            added, updated = 0, 0
+            for item in pairs:
+                q = item["question"]
+                if q in by_q:
+                    qa_list[by_q[q]] = item
+                    updated += 1
+                else:
+                    by_q[q] = len(qa_list)
+                    qa_list.append(item)
+                    added += 1
+            result = f"新增 {added} 条，更新 {updated} 条。"
+        else:
+            qa_list = pairs
+            result = "已覆盖原有问答。"
+        if self._replace_qa(qa_list):
+            messagebox.showinfo(
+                "导入完成", f"{result}当前共 {len(qa_list)} 条问答。\n已提交后台语音预合成。",
+                parent=self.console,
+            )
 
     def _build_context_menu(self) -> None:
         """构建右键快捷菜单"""
@@ -1074,6 +1294,8 @@ class VoiceOverlayWindow:
         self.console.withdraw()
 
     def _handle_settings_saved(self) -> None:
+        self._reload_audio()
+        self.auto_hide_ms = int(self.cfg_mgr.data["ui"].get("subtitle_auto_hide_sec", 3.2) * 1000)
         self._refresh_qa_tree()
         self.on_settings_saved()
 
@@ -1112,8 +1334,7 @@ class VoiceOverlayWindow:
             return
         try:
             data = self.cfg_mgr.import_from_file(Path(file_path))
-            self._refresh_qa_tree()
-            self.on_settings_saved()
+            self._handle_settings_saved()
             wake_str = " / ".join(self.cfg_mgr.get_wake_words())
             ind_cnt = len(data.get("industries", []))
             qa_cnt = len(data.get("qa_pairs", []))
@@ -1137,10 +1358,33 @@ class VoiceOverlayWindow:
         self.on_simulate_text(text)
 
     def _handle_close(self) -> None:
-        self.on_close()
-        self.root.destroy()
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.on_close()
+        finally:
+            self.root.destroy()
 
-    # 以下方法支持跨线程安全调用（通过 root.after 调度到主线程）
+    def _post(self, callback) -> None:
+        # 工作线程只入队，所有 Tk 操作都在主线程执行。
+        if not self._closed:
+            self._events.put(callback)
+
+    def _drain_events(self) -> None:
+        try:
+            for _ in range(64):
+                if self._closed:
+                    break
+                try:
+                    callback = self._events.get_nowait()
+                except queue.Empty:
+                    break
+                callback()
+        finally:
+            if not self._closed:
+                self.root.after(40, self._drain_events)
+
     def update_status(self, state: str, message: str) -> None:
         def _do():
             color, _ = STATE_STYLES.get(state, ("#94a3b8", state))
@@ -1164,13 +1408,13 @@ class VoiceOverlayWindow:
                     self._show_subtitle(
                         f"已就绪，请喊「{wake_str}」",
                         main_color="#4ade80",
-                        hint_text="点击屏幕右下角小圆点可打开控制台或设置",
-                        auto_hide_ms=3500,
+                        hint_text="点击左下角小数字人可显示全界面或设置",
+                        auto_hide_ms=3000,
                     )
                 elif self.lbl_sub_text.cget("text") in ("正在聆听，请说话...", "正在识别..."):
                     self._hide_subtitle()
 
-        self.root.after(0, _do)
+        self._post(_do)
 
     def update_recognized_text(self, text: str, feedback: str, ok: bool) -> None:
         def _do():
@@ -1189,20 +1433,34 @@ class VoiceOverlayWindow:
                 auto_hide_ms=self.auto_hide_ms,
             )
 
-        self.root.after(0, _do)
+        self._post(_do)
+
+    def update_qa_cache_status(self, done: int, total: int, failed: int = 0) -> None:
+        def _do():
+            if not total:
+                self.lbl_qa_cache.config(text="")
+            elif done < total:
+                self.lbl_qa_cache.config(text=f"语音预合成 {done}/{total}", fg="#38bdf8")
+            elif failed:
+                self.lbl_qa_cache.config(text=f"合成成功 {done - failed} 条，失败 {failed} 条", fg="#fbbf24")
+            else:
+                self.lbl_qa_cache.config(text=f"已预合成 {done} 条语音", fg="#4ade80")
+
+        self._post(_do)
 
     def update_volume(self, level: float) -> None:
+        if not self._console_visible:
+            return
+
         def _do():
-            if not self._console_visible:
-                return
             w = self.vol_canvas.winfo_width()
             bar_w = int(w * max(0.0, min(1.0, level)))
             self.vol_canvas.coords(self.vol_bar, 0, 0, bar_w, 4)
 
-        self.root.after(0, _do)
+        self._post(_do)
 
     def show_info(self, title: str, msg: str) -> None:
-        self.root.after(0, lambda: messagebox.showinfo(title, msg))
+        self._post(lambda: messagebox.showinfo(title, msg))
 
     def run(self) -> None:
         self.root.mainloop()

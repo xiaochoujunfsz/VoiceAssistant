@@ -2,6 +2,7 @@
 
 import difflib
 import re
+from functools import lru_cache
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -16,7 +17,7 @@ CN_NUM_MAP = {
 @dataclass
 class ParsedCommand:
     """解析后的结构化指令"""
-    action: str  # play_video, open_folder, play_pause, fullscreen, exit_fullscreen, volume_up, volume_down, mute, forward, backward, next_video, prev_video, close_video, unknown
+    action: str
     industry_name: str = ""
     target_dir: str = ""
     video_index: Optional[int] = None  # 1-based 序号
@@ -48,6 +49,11 @@ def _extract_index(text: str) -> Optional[int]:
     return None
 
 
+@lru_cache(maxsize=16)
+def _subfolders(root, modified):
+    return tuple(child for child in root.iterdir() if child.is_dir())
+
+
 def _collect_industry_entries(config: Dict) -> List[Dict]:
     """汇总配置文件中的行业映射 + 视频总目录下的子文件夹"""
     entries: List[Dict] = []
@@ -65,32 +71,31 @@ def _collect_industry_entries(config: Dict) -> List[Dict]:
     root_dir_str = str(config.get("video_root_dir", "")).strip()
     if root_dir_str:
         root_dir = Path(root_dir_str)
-        if root_dir.exists() and root_dir.is_dir():
-            for child in root_dir.iterdir():
-                if child.is_dir() and child.name.lower() not in seen_names:
+        try:
+            for child in _subfolders(root_dir, root_dir.stat().st_mtime_ns):
+                if child.name.lower() not in seen_names:
                     entries.append({"name": child.name, "aliases": [], "path": str(child)})
                     seen_names.add(child.name.lower())
+        except OSError:
+            pass
 
     return entries
 
 
 def _match_industry(text: str, config: Dict) -> Optional[Dict]:
-    """从语音文本中匹配行业/目录（优先按最长关键词匹配）"""
-    entries = _collect_industry_entries(config)
-    text_lower = text.lower()
+    """只有行业名和通用视频描述组成的短句才选行业，避免片名中的 AI 等别名抢先命中。"""
+    subject = re.sub(r"第[\d一二两三四五六七八九十]+[个部条段首集]?", "", text)
+    subject = re.sub(r"^(?:桌面上?的?|最新的?|最近的?|随机的?|随便|一个|一部|关于)+", "", subject)
+    subject = subject.casefold()
     candidates = []
-
-    for entry in entries:
-        keywords = [entry["name"]] + entry["aliases"]
-        for kw in keywords:
-            if kw and kw.lower() in text_lower:
-                candidates.append((len(kw), entry))
-
-    if not candidates:
-        return None
-    # 优先匹配名称更长的行业关键词
-    candidates.sort(key=lambda x: x[0], reverse=True)
-    return candidates[0][1]
+    for entry in _collect_industry_entries(config):
+        for keyword in [entry["name"], *entry["aliases"]]:
+            if subject.startswith(keyword.casefold()) and re.fullmatch(
+                r"(?:的|行业|领域|文件夹|目录|路径|视频|电影|影片|宣传片|短片|片子|录像|演示|最新|最近|随机)*",
+                subject[len(keyword):],
+            ):
+                candidates.append((len(keyword), entry))
+    return max(candidates, key=lambda item: item[0])[1] if candidates else None
 
 
 def _extract_search_keyword(text: str) -> str:
@@ -118,185 +123,166 @@ def _normalize_qa_text(s: str) -> str:
     return re.sub(r"[，。！？、,.!?\s；;：:\"'“”‘’（）()]+", "", s.strip()).lower()
 
 
-def _match_qa_pair(text: str, config: Dict) -> Optional[Dict]:
-    """
-    在配置的问答对（含相似问）中匹配最合适的回复：
-    1. 精确相等或包含匹配（优先匹配更长的问句）
-    2. 模糊相似度匹配（SequenceMatcher + 字符重合率综合 >= 0.62）
-    """
-    qa_pairs = config.get("qa_pairs", [])
-    if not qa_pairs or not text:
-        return None
-
-    norm_input = _normalize_qa_text(text)
-    if not norm_input:
-        return None
-
-    best_exact: Optional[tuple] = None
-    best_fuzzy: Optional[tuple] = None
-
-    for item in qa_pairs:
-        q_main = str(item.get("question", "")).strip()
-        answer = str(item.get("answer", "")).strip()
-        if not q_main or not answer:
-            continue
-        similar_list = [str(s).strip() for s in item.get("similar_questions", []) if str(s).strip()]
-        all_questions = [q_main] + similar_list
-
-        for q in all_questions:
-            norm_q = _normalize_qa_text(q)
-            if not norm_q:
+class QuestionIndex:
+    def __init__(self, pairs):
+        self.exact = {}
+        self.postings = {}
+        for pair in pairs:
+            main = str(pair.get("question", "")).strip()
+            answer = str(pair.get("answer", "")).strip()
+            if not main or not answer:
                 continue
+            for question in [main, *pair.get("similar_questions", [])]:
+                key = _normalize_qa_text(str(question))
+                if not key or key in self.exact:
+                    continue
+                self.exact[key] = dict(question=main, matched=question, answer=answer)
+                for ch in set(key):
+                    self.postings.setdefault(ch, []).append(key)
 
-            # 1. 完全相等或高度包含
-            if norm_input == norm_q:
-                return {"question": q_main, "matched": q, "answer": answer}
-            if len(norm_q) >= 2 and (norm_q in norm_input or norm_input in norm_q):
-                # 防止单字/超短词误命中
-                overlap_ratio = min(len(norm_q), len(norm_input)) / max(len(norm_q), len(norm_input))
-                if overlap_ratio >= 0.45:
-                    score = (len(norm_q), overlap_ratio)
-                    if best_exact is None or score > best_exact[0]:
-                        best_exact = (score, {"question": q_main, "matched": q, "answer": answer})
+    def match(self, text):
+        value = _normalize_qa_text(text)
+        if value in self.exact:
+            return self.exact[value]
+        if len(value) < 2:
+            return None
+        chars = set(value)
+        candidates = dict.fromkeys(q for ch in dict.fromkeys(value) for q in self.postings.get(ch, ()))
+        best, score = None, (0,)
+        for q in candidates:
+            short = min(len(value), len(q))
+            long = max(len(value), len(q))
+            if short < 2 or short / long < 0.25:
+                continue
+            if (q in value or value in q) and short / long >= 0.45:
+                current = (2, len(q), short / long)
+            else:
+                if score[0] == 2:
+                    continue
+                other = set(q)
+                overlap = len(chars & other) / len(chars | other)
+                if 0.65 * (2 * short / (short + long)) + 0.35 * overlap < 0.62:
+                    continue
+                similarity = 0.65 * difflib.SequenceMatcher(None, value, q).ratio() + 0.35 * overlap
+                if similarity < 0.62:
+                    continue
+                current = (1, similarity)
+            if current > score:
+                best, score = q, current
+        return self.exact.get(best)
 
-            # 2. 模糊相似度（支持口语差异或个别识别错字）
-            seq_ratio = difflib.SequenceMatcher(None, norm_input, norm_q).ratio()
-            set_in = set(norm_input)
-            set_q = set(norm_q)
-            char_ratio = len(set_in & set_q) / max(1, len(set_in | set_q))
-            combined = 0.65 * seq_ratio + 0.35 * char_ratio
-            if combined >= 0.62:
-                if best_fuzzy is None or combined > best_fuzzy[0]:
-                    best_fuzzy = (combined, {"question": q_main, "matched": q, "answer": answer})
 
-    if best_exact is not None:
-        return best_exact[1]
-    if best_fuzzy is not None:
-        return best_fuzzy[1]
-    return None
+_CONTROLS = {
+    "exit_fullscreen": ("退出全屏", "取消全屏", "缩小屏幕", "小屏"),
+    "fullscreen": ("全屏", "全屏播放", "放大屏幕", "最大化"),
+    "close_video": (
+        "关闭视频", "关闭播放", "停止播放", "关掉视频", "退出播放", "退出视频", "结束播放", "关闭播放器",
+        "返回主界面", "回到主界面", "返回首页", "回到首页", "返回主页", "回到主页", "退回主界面",
+        "把视频关掉", "把视频关闭", "把视频停掉",
+    ),
+    "next_video": ("下一个", "下一部", "下一条", "下一集", "换一个", "切下一个", "切到下一个"),
+    "prev_video": ("上一个", "上一部", "上一条", "上一集", "切上一个", "切到上一个"),
+    "pause": ("暂停", "暂停播放", "停一下"),
+    "resume": ("继续", "继续播放", "恢复播放", "继续放"),
+    "volume_up": ("声音大", "音量大", "调高音量", "调大声音", "调大音量", "大声", "把声音调大", "把音量调高"),
+    "volume_down": ("声音小", "音量小", "调低音量", "调小声音", "调小音量", "小声", "把声音调小", "把音量调低"),
+    "mute": ("静音", "闭麦"),
+    "unmute": ("取消静音", "恢复声音"),
+    "forward": ("快进", "往后跳", "前进"),
+    "backward": ("快退", "后退", "倒退", "往前跳"),
+}
 
 
-def parse_command(raw_text: str, config: Dict) -> ParsedCommand:
-    """将识别到的文本解析为可执行指令（若包含唤醒词则直接取唤醒词后面的内容）"""
-    cleaned_raw = raw_text.strip()
-    for ww in config.get("wake_words", []):
-        ww_clean = str(ww).strip()
-        if ww_clean and ww_clean in cleaned_raw:
-            idx = cleaned_raw.find(ww_clean)
-            cleaned_raw = cleaned_raw[idx + len(ww_clean):].lstrip("，。！？、,.!?：: ")
-    text = re.sub(r"[，。！？、,.!?\s]+", "", cleaned_raw)
+def _control_phrases():
+    phrases = {}
+    for action, variants in _CONTROLS.items():
+        prefixes = ["", "视频", "把视频"]
+        suffixes = ["", "一下"]
+        if action in ("next_video", "prev_video"):
+            prefixes.extend(("播放", "放", "切换到"))
+        elif action in ("volume_up", "volume_down"):
+            suffixes.extend(("一点", "点", "一些"))
+        elif action in ("forward", "backward"):
+            suffixes.extend(("一点", "十秒", "10秒"))
+        for phrase in variants:
+            for suffix in suffixes:
+                for prefix in prefixes:
+                    phrases[prefix + phrase + suffix] = action
+                phrases[phrase + "视频" + suffix] = action
+                phrases[phrase + suffix + "视频"] = action
+            if action in ("next_video", "prev_video"):
+                for prefix in prefixes:
+                    phrases[prefix + phrase + "视频"] = action
+    return phrases
+
+
+_CONTROL_PHRASES = _control_phrases()
+_PLAY = re.compile(r"^(?:(?:随机|随便)(?:给我)?)?(?:我想看|我要看|想看|播放一下|播放|放一下|放个|播一下|播个|打开|看一下|看看|看|来一个|来个)")
+_FOLDER = re.compile(r"^(?:打开|进入|查看|浏览)(.*?)(?:文件夹|目录|路径)$")
+
+
+def parse_command(raw_text: str, config: Dict, index: Optional[QuestionIndex] = None) -> ParsedCommand:
+    """精确问答优先，只有完整控制短句或明确播放请求才操作播放器。"""
+    text = re.sub(r"[，。！？、,.!?\s：:；;]+", "", raw_text)
+    words = sorted((str(w).strip() for w in config.get("wake_words", [])), key=len, reverse=True)
+    for word in words:
+        if word and text.startswith(word):
+            text = text[len(word):]
+            break
     if not text:
         return ParsedCommand(action="unknown", raw_text=raw_text)
 
-    # 1. 优先判断播放器控制类短指令
-    if any(k in text for k in ["退出全屏", "取消全屏", "缩小屏幕"]):
-        return ParsedCommand(action="exit_fullscreen", raw_text=raw_text)
-    if any(k in text for k in ["全屏", "最大化"]):
-        return ParsedCommand(action="fullscreen", raw_text=raw_text)
-    if any(k in text for k in [
-        "关闭视频", "关闭播放", "停止播放", "关掉视频", "退出播放", "退出视频", "结束播放",
-        "返回主界面", "回到主界面", "返回首页", "回到首页", "返回主页", "回到主页", "退回主界面"
-    ]):
-        return ParsedCommand(action="close_video", raw_text=raw_text)
-    if any(k in text for k in ["下一个", "下一部", "下一条", "换一个", "切下一个"]):
-        return ParsedCommand(action="next_video", raw_text=raw_text)
-    if any(k in text for k in ["上一个", "上一部", "上一条", "切上一个"]):
-        return ParsedCommand(action="prev_video", raw_text=raw_text)
-    if any(k in text for k in ["暂停", "停一下"]):
-        return ParsedCommand(action="play_pause", raw_text=raw_text)
-    if any(k in text for k in ["继续播放", "恢复播放", "继续放"]):
-        return ParsedCommand(action="play_pause", raw_text=raw_text)
-    if any(k in text for k in ["声音大", "音量大", "调高音量", "调大声音", "大声点", "大声一点"]):
-        return ParsedCommand(action="volume_up", raw_text=raw_text)
-    if any(k in text for k in ["声音小", "音量小", "调低音量", "调小声音", "小声点", "小声一点"]):
-        return ParsedCommand(action="volume_down", raw_text=raw_text)
-    if any(k in text for k in ["静音", "取消静音", "闭麦"]):
-        return ParsedCommand(action="mute", raw_text=raw_text)
-    if any(k in text for k in ["快进", "往后跳", "前进"]):
-        return ParsedCommand(action="forward", raw_text=raw_text)
-    if any(k in text for k in ["快退", "后退", "倒退", "往前跳"]):
-        return ParsedCommand(action="backward", raw_text=raw_text)
+    index = index or QuestionIndex(config.get("qa_pairs", []))
+    exact = index.exact.get(_normalize_qa_text(text))
+    if exact:
+        return ParsedCommand(action="qa_reply", raw_text=raw_text, extra=exact)
 
-    # 2. 判断“打开文件夹/目录”指令
-    matched_industry = _match_industry(text, config)
-    is_open_folder = any(k in text for k in ["文件夹", "目录", "路径"]) and any(
-        k in text for k in ["打开", "进入", "查看", "浏览"]
+    def question():
+        hit = index.match(text)
+        return ParsedCommand(action="qa_reply" if hit else "unknown", raw_text=raw_text, extra=hit or {})
+
+    wording = re.sub(r"^(?:请你|请|帮我|给我|麻烦你|麻烦|你可以|可以|能帮我|现在|马上)+", "", text)
+    wording = re.sub(r"(?:吧|啦|啊|谢谢)+$", "", wording)
+    if re.search(r"^(?:不要|不想|别|不用|不必|不能|不需要|不准|不可以|禁止|怎么|如何|为什么|是不是|能否|能不能|可不可以)|(?:吗|呢|么|没|没有)$", wording):
+        return question()
+
+    action = _CONTROL_PHRASES.get(wording)
+    if action:
+        return ParsedCommand(action=action, raw_text=raw_text)
+
+    folder = _FOLDER.fullmatch(wording)
+    play = _PLAY.match(wording)
+    root = str(config.get("video_root_dir", "")).strip()
+    if folder:
+        industry = _match_industry(folder[1], config)
+        if industry or (root and folder[1] in ("", "视频", "视频总")):
+            return ParsedCommand(action="open_folder", raw_text=raw_text,
+                                 industry_name=industry["name"] if industry else "视频总目录",
+                                 target_dir=industry["path"] if industry else root)
+        return question()
+
+    if not play and not wording.endswith(("视频", "片子", "短片", "影片", "宣传片")):
+        return question()
+    subject = wording[play.end():] if play else wording
+    industry = _match_industry(subject, config)
+    if wording.startswith("打开") and not any(k in wording for k in ("播放", "视频", "片子", "短片", "影片", "宣传片", "录像")):
+        if industry:
+            return ParsedCommand(action="open_folder", raw_text=raw_text,
+                                 industry_name=industry["name"], target_dir=industry["path"])
+        return question()
+    if not industry and (not play or (play[0] in ("看", "看看", "看一下") and "视频" not in subject)):
+        return question()
+    mode = "default"
+    if "最新" in wording or "最近" in wording:
+        mode = "latest"
+    elif "随机" in wording or "随便" in wording:
+        mode = "random"
+    return ParsedCommand(
+        action="play_video",
+        industry_name=industry["name"] if industry else "",
+        target_dir=industry["path"] if industry else root,
+        keyword="" if industry else _extract_search_keyword(subject),
+        video_index=_extract_index(wording),
+        sort_mode=mode,
+        raw_text=raw_text,
     )
-    if is_open_folder:
-        if matched_industry:
-            return ParsedCommand(
-                action="open_folder",
-                industry_name=matched_industry["name"],
-                target_dir=matched_industry["path"],
-                raw_text=raw_text,
-            )
-        # 没指明具体行业，但说了“打开视频文件夹/打开目录” -> 打开总目录
-        root_dir = str(config.get("video_root_dir", "")).strip()
-        if root_dir:
-            return ParsedCommand(
-                action="open_folder",
-                industry_name="视频总目录",
-                target_dir=root_dir,
-                raw_text=raw_text,
-            )
-
-    # 3. 判断“播放某行业视频”指令
-    is_play_intent = any(k in text for k in ["播放", "放一下", "放个", "看", "播一下", "视频", "片子"])
-    if matched_industry and (is_play_intent or "打开" in text):
-        # 如果明确说“打开XX”且没有“视频/播放”，视作打开文件夹；否则播放视频
-        if "打开" in text and not any(k in text for k in ["播放", "视频", "放"]):
-            return ParsedCommand(
-                action="open_folder",
-                industry_name=matched_industry["name"],
-                target_dir=matched_industry["path"],
-                raw_text=raw_text,
-            )
-
-        sort_mode = "default"
-        if any(k in text for k in ["最新", "最近"]):
-            sort_mode = "latest"
-        elif any(k in text for k in ["随机", "随便"]):
-            sort_mode = "random"
-
-        idx = _extract_index(text)
-        return ParsedCommand(
-            action="play_video",
-            industry_name=matched_industry["name"],
-            target_dir=matched_industry["path"],
-            video_index=idx,
-            sort_mode=sort_mode,
-            raw_text=raw_text,
-        )
-
-    # 4. 未命中预设行业，但有明确播放意图 -> 提取关键词按文件名搜索桌面/视频总目录
-    is_generic_play = any(k in text for k in ["播放", "放一下", "放个", "播一下", "播个", "我想看", "我要看"]) or (
-        "打开" in text and any(k in text for k in ["视频", "片子", "短片", "录像"])
-    )
-    if is_generic_play:
-        sort_mode = "default"
-        if any(k in text for k in ["最新", "最近"]):
-            sort_mode = "latest"
-        elif any(k in text for k in ["随机", "随便"]):
-            sort_mode = "random"
-        idx = _extract_index(text)
-        kw = _extract_search_keyword(text)
-        return ParsedCommand(
-            action="play_video",
-            industry_name="",
-            target_dir=str(config.get("video_root_dir", "")).strip(),
-            video_index=idx,
-            sort_mode=sort_mode,
-            keyword=kw,
-            raw_text=raw_text,
-        )
-
-    # 5. 未命中播放/控制类指令 -> 尝试匹配自定义问答对（支持相似问）
-    qa_hit = _match_qa_pair(text, config)
-    if qa_hit is not None:
-        return ParsedCommand(
-            action="qa_reply",
-            raw_text=raw_text,
-            extra=qa_hit,
-        )
-
-    return ParsedCommand(action="unknown", raw_text=raw_text)
